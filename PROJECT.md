@@ -10,7 +10,7 @@
 
 1. CLI 不能依赖 GUI：`cargo tree -p rainbow-cli | grep -c eframe` 必须为 0。
 2. 功能都是插件（方案 B：外部进程 + stdio JSON-RPC）；`system-info` 与 `stress-test` 是默认插件，随安装包附带，首次启动由 `plugin::manager::ensure_bundled` 解包到数据目录；卸载后记在 `state.json.removed`，不会再自动装回。
-3. 默认语言英文，`RBST_LANG=zh` / 界面切换；语言不落盘（`core::i18n`）。
+3. 默认语言英文；界面里手动切换语言时写一次 `<data>/settings.toml` 的 `lang = "zh"|"en"`，下次启动 `Settings::apply_lang()` 沿用；`RBST_LANG=zh|en` 只覆盖当次运行、不落盘（`settings::resolve_lang` 有单测）。
 4. Logo 只在特殊位置出现：`rbt version`/`about`、CLI TUI About 页、GUI About 页、Windows NSIS 安装完成页。系统信息等功能页不显示 logo。唯一来源 `scripts/gen-logo.py` → `assets/branding/*`。
 5. 破坏性操作必须二次确认，策略表唯一源 `crates/rainbow-core/src/confirm.rs`；带确认词的操作（uninstall=插件 id、update.install=INSTALL、cache.purge=PURGE、config.reset=RESET）裸 `--yes` 不通过。
 6. 审计日志 JSONL 落 `<data>/logs/audit-YYYY-MM-DD.jsonl`，GUI 底部面板、日志页、`rbt log` 读同一份。
@@ -33,11 +33,12 @@
 - GUI 插件窗口：主窗口（Plugins / Update / Logs / About）不再有独立 System Info 页签；插件从插件页「打开」→ **独立的原生窗口**（`ctx.show_viewport_immediate(ViewportId::from_hash_of(("rbt-plugin", id)), ...)`，960x760，可同时开多个）；`App.windows: Vec<PluginWindow>`，confirm 弹窗按 `ConfirmState.window` 画在触发它的那个窗口里（`confirm_ui` 自由函数），`plugin_windows()` 里先 `std::mem::take(&mut self.windows)` 再逐个渲染，动作收集到 `WinAction` 关窗后统一 apply；`RBST_PAGE=stress|sysinfo` 启动即开对应插件窗口
 - GUI worker：多订阅 `subs: HashMap<id, Sub>`，`Cmd::Subscribe/Unsubscribe/PollNow(Option<id>)`，`Msg::View(id, result)`；所有网络操作（RefreshIndex / InstallPlugin / CheckUpdate / DownloadUpdate）放 detached thread 用 clone 的 `Sender<Msg>` 回传，worker 主循环只做本地命令与轮询（解决「打开插件正在采集要等很久 / 卸载卡住」：以前单线程被 GitHub 请求阻塞）；卸载前先 `shutdown_sub` 停进程再删目录（Windows exe 占用）
 - GUI 字体：`fonts::apply_text_styles` 设 Heading 26 / Body 17 / Monospace 15 / Button 16.5 / Small 14；app.rs 里内联字号同步放大（section 标题 18、note 13、图表高 160、进度条 260x16）
+- 更新下载：`net::get_bytes_with_progress` 流式分块 + 进度回调；`update::download_with_progress` 向上报 `(done, total)`。CLI `rbt update download` 打印百分比；TUI 更新页把 check/download 放后台线程（`UpdateJobMsg` channel，150 ms 唤醒，画进度条）不再阻塞 event loop；GUI worker 发 `Msg::UpdateProgress`，Update 页显示百分比+进度条、状态栏同步。以前 TUI 在 event loop 里同步联网（无代理时直连 GitHub 超时+重试 ~1 分钟且界面无任何变化）看起来像卡死
 - `stress_running(view)` 同时匹配 label `State`/`状态` 与 value 前缀 `running`/包含 `运行中`（本地化状态曾导致中文界面 Stop 按钮灰掉）
 - 拆分安装包：`package-linux.sh` 出 `rainbow-super-tool_<v>_amd64.deb` + `rbt_<v>_amd64.deb`（CLI deb 只依赖 libc6/libgcc-s1）和两个 tar.gz；`package-win.sh` 出 GUI zip + setup.exe 与 `rbt-<v>-win-x64.zip`（NSIS 不再带 rbt.exe/快捷方式）；每个包各自带 plugins + docs；`gen-release-meta.py` 的 update.json 里 GUI 资产 platform=`linux-x64`/`windows-x64`，CLI 资产=`linux-x64-cli`/`windows-x64-cli`（update check 取精确匹配，不会选到 CLI 包）；`[profile.release]` 加 `codegen-units = 1`、`panic = "abort"` 压 CLI 体积
 - 卸载插件后：GUI 弹「需要重启」模态窗（`Msg::Uninstalled` 刷新已安装列表、若正在看该插件则退回插件页并清空订阅），CLI TUI 状态行与 `rbt plugin uninstall` 输出都带「请重启程序使卸载生效」
 - 插件进程按 `(plugin_id)` 常驻，宿主每次 poll 复用；`PluginProc::spawn` 校验 `protocol == 1`
-- 插件索引条目带 `platform`（`linux-x64`/`windows-x64`/`any`），安装时优先匹配本平台；**所有页面渲染与选择必须用同一份 `plugin::index::platform_entries(&entries)`（按本平台过滤并按 id 去重，精确平台优先于 any）**——0.3.0 的 CLI TUI Index 页渲染了全平台 4 行而选择逻辑只索引过滤后的 2 行，导致光标错位、system-info 选不中；0.3.1 修复并加单测
+- 插件索引条目带 `platform`（`linux-x64`/`windows-x64`/`any`），安装时优先匹配本平台；**所有页面渲染与选择必须用同一份 `plugin::index::platform_entries(&entries)`（按本平台过滤并按 id 去重，精确平台优先于 any）**——0.3.0 的 CLI TUI Index 页渲染了全平台 4 行而选择逻辑只索引过滤后的 2 行，导致光标错位、system-info 选不中；0.3.2 修复并加单测
 - 插件包 `.rbtp` 是 zip：根 `plugin.toml` + `bin/<exe>`；解包用 `enclosed_name()` 拒路径穿越，`bin/` 下强制 0755
 - 新增插件：在 `plugins/<id>/` 建 crate（依赖 `rainbow-core` 用 `plugin::sdk::{serve, Handler}`），写 `plugin.toml`，`scripts/build-all.sh` 或 `scripts/package-plugin.sh <id> <crate-dir> <bin-name> <host|x86_64-pc-windows-gnu> <out-dir>` 出包
 
@@ -60,7 +61,15 @@
 
 ## 测试与验证
 
-- `cargo test --workspace`：core 16 项 + GUI 字体 1 项等
+**每次改动/发版前先跑完 `bash scripts/test_all.sh`**（只本地验证、不发布）：
+`cargo fmt --check` → `cargo test --workspace` → 构建 debug + 打包插件 → `test_tui.py` → `test_gui.sh` →（有 `release/v*` 时）`smoke_packages.sh`。
+
+- `scripts/testlib.py`：本地 fixture HTTP 服务（索引/更新源/假安装包，含错误 sha、慢响应、流式进度）+ `TuiSession` 伪终端驱动（按帧断言）
+- `scripts/test_tui.py`：CLI/TUI/网络回归 35 项——索引页平台去重与光标对齐、TUI 安装、更新检查/下载进度与 sha 校验、中文压测启停、中英文切换落盘与 `RBST_LANG` 覆盖、断网快速失败与代理提示、慢源等待、错 sha 拒绝、CLI 安装
+- `scripts/test_gui.sh`（xvfb-run + python3-xlib/XTEST）：11 项——主窗口启动、插件独立窗口与进程生命周期、可同时开两个窗口、关闭窗口停进程、切换中文落盘与下次启动中文
+- `scripts/smoke_packages.sh [ver]`：26 项——拆包后 CLI/GUI deb、tar.gz、win zip、setup 布局与 `rbt` 可执行性（英/中）、update.json 资产平台、SHA256SUMS 全量校验
+- 单测：`cargo test --workspace`（core 24 项含 `platform_entries` 去重、`is_running_state` 中英双语、`resolve_lang` 优先级、更新进度格式；GUI 字体 1；stress 插件 1）
+- 手工/历史验证方法（保留）：
 - CLI TUI 验法：`printf ' '; sleep; printf 'q' | script -q -c "stty rows 45 cols 130; ./target/debug/rbt" /tmp/x.log`（`\r` 经 script 管道不可靠，用空格/回车真终端）
 - GUI 截图：`xvfb-run -a --server-args="-screen 0 1400x900x24" bash -c './target/debug/rainbow-super-tool & sleep 4; import -window root /tmp/x.png; kill $!'`，配 `RBST_DATA_DIR`/`RBST_BUNDLED_DIR`/`RBST_PAGE`。自动化点击/输入用 python3 + Xlib XTEST（`/tmp/rbt-click.py`、`/tmp/rbt-type.py`，输入前必须先 `set_input_focus` 到窗口，否则按键不到）；测插件页卸载需设 `RBST_PROXY`，否则 worker 卡在索引网络请求上命令排队
 - Windows 静态验：`file` 要 PE32+；`objdump -p | grep Subsystem` 对 GUI 是 Windows GUI；导入表不得含 `libgcc_s_seh-1.dll`/`libwinpthread-1.dll`

@@ -34,16 +34,16 @@ GitHub Release 页：<https://github.com/1225297600/rainbow-super-tool/releases>
 
 ### Linux
 
-- **图形界面（.deb）**：`sudo apt install ./rainbow-super-tool_0.3.1_amd64.deb`
-- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.1-linux-x64.tar.gz` 运行其中的 `rainbow-super-tool`
-- **命令行（.deb）**：`sudo apt install ./rbt_0.3.1_amd64.deb`（只装 `rbt`，体积很小）
-- **命令行（便携）**：解压 `rbt-0.3.1-linux-x64.tar.gz`，把 `rbt` 放进 `PATH`（同目录 `plugins/` 跟着放）
+- **图形界面（.deb）**：`sudo apt install ./rainbow-super-tool_0.3.2_amd64.deb`
+- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.2-linux-x64.tar.gz` 运行其中的 `rainbow-super-tool`
+- **命令行（.deb）**：`sudo apt install ./rbt_0.3.2_amd64.deb`（只装 `rbt`，体积很小）
+- **命令行（便携）**：解压 `rbt-0.3.2-linux-x64.tar.gz`，把 `rbt` 放进 `PATH`（同目录 `plugins/` 跟着放）
 
 ### Windows
 
-- **图形界面（安装包）**：运行 `rainbow-super-tool-0.3.1-win-x64-setup.exe`（NSIS，需管理员权限，装到 Program Files；开始菜单有快捷方式；安装完成页显示字符画 logo、版本与作者）
-- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.1-win-x64.zip` 直接运行
-- **命令行（便携）**：解压 `rbt-0.3.1-win-x64.zip`，运行 `rbt.exe`（可放进任意目录并加入 `PATH`）
+- **图形界面（安装包）**：运行 `rainbow-super-tool-0.3.2-win-x64-setup.exe`（NSIS，需管理员权限，装到 Program Files；开始菜单有快捷方式；安装完成页显示字符画 logo、版本与作者）
+- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.2-win-x64.zip` 直接运行
+- **命令行（便携）**：解压 `rbt-0.3.2-win-x64.zip`，运行 `rbt.exe`（可放进任意目录并加入 `PATH`）
 - 安装包未做代码签名，首次运行 SmartScreen 可能提示「未知发布者」
 
 首次启动会把随包的默认插件（系统信息、压力测试）解到数据目录并记入操作日志；卸载后不会自动装回，可以在插件页重新安装。
@@ -52,7 +52,7 @@ GitHub Release 页：<https://github.com/1225297600/rainbow-super-tool/releases>
 
 ### 图形界面
 
-- **主窗口**：顶栏 插件 / 更新 / 操作日志 / 关于，右上角 `English | 中文`（语言切换不落盘）
+- **主窗口**：顶栏 插件 / 更新 / 操作日志 / 关于，右上角 `English | 中文`（切换后记住到 `settings.toml`，下次启动沿用）
 - **插件页**：已安装插件列表（打开 / 卸载；卸载需要输入插件 id，完成后提示重启程序），下方是插件索引（一键安装）
 - **打开插件 = 新开一个窗口**：从插件页点「打开」，插件在独立窗口里显示，主窗口可以继续管理其他插件（可同时打开多个）
   - 系统信息窗口：刷新间隔 0.5–5 秒、暂停、立即刷新；卡片式指标 + 进度条
@@ -85,7 +85,7 @@ rbt update apply --confirm INSTALL           # 预留：提示手动运行安装
 
 | 变量 | 作用 |
 |---|---|
-| `RBST_LANG=zh` | 本次运行使用中文界面（默认英文） |
+| `RBST_LANG=zh` | 本次运行使用中文界面（默认英文；界面里手动切换会写入 `settings.toml` 的 `lang`，下次启动沿用；环境变量只覆盖当次运行） |
 | `RBST_PROXY` / `<数据目录>/settings.toml` 的 `proxy` | 访问 GitHub 更新源与插件索引时使用的代理 |
 | `RBST_FONT` | 覆盖界面字体路径 |
 | `RBST_DATA_DIR` | 覆盖数据目录 |

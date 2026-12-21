@@ -140,6 +140,22 @@ impl Meter {
 }
 
 impl View {
+    /// True when the view reports a running plugin task. Accepts both English
+    /// and Chinese labels/values (`State`/`状态` row with `running…`/`运行中…`).
+    /// Localized text must never be matched by only one language (that once
+    /// left the GUI Stop button greyed out in Chinese).
+    pub fn is_running_state(&self) -> bool {
+        self.sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .find(|r| r.label == "State" || r.label == "状态")
+            .map(|r| {
+                let v = r.value.to_lowercase();
+                v.starts_with("running") || v.contains("运行中")
+            })
+            .unwrap_or(false)
+    }
+
     /// Plain-text rendering with fixed label column — used by tests and
     /// non-TTY clients.
     pub fn plain_text(&self) -> String {
@@ -197,6 +213,33 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state_view(label: &str, value: &str) -> View {
+        View {
+            title: "t".into(),
+            sections: vec![Section {
+                title: "Status".into(),
+                rows: vec![Row {
+                    label: label.into(),
+                    value: value.into(),
+                    note: String::new(),
+                }],
+                meters: vec![],
+            }],
+            charts: vec![],
+        }
+    }
+
+    #[test]
+    fn running_state_matches_english_and_chinese() {
+        assert!(state_view("State", "running (00m 07s)").is_running_state());
+        assert!(state_view("状态", "运行中 (00m 07s)").is_running_state());
+        assert!(!state_view("State", "stopped (00m 07s)").is_running_state());
+        assert!(!state_view("状态", "已停止 (00m 07s)").is_running_state());
+        assert!(!state_view("状态", "空闲").is_running_state());
+        assert!(!state_view("State", "idle").is_running_state());
+        assert!(!View::default().is_running_state());
+    }
 
     #[test]
     fn view_roundtrips_via_json() {

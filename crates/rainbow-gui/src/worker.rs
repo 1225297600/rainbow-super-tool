@@ -43,6 +43,10 @@ pub enum Msg {
         result: Result<serde_json::Value, String>,
     },
     UpdateChecked(Result<update::Check, String>),
+    UpdateProgress {
+        done: u64,
+        total: Option<u64>,
+    },
     UpdateDownloaded(Result<String, String>),
     Error(String),
 }
@@ -237,9 +241,22 @@ impl Worker {
                 let settings = self.settings.clone();
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
-                    let r = update::fetch(&settings)
-                        .and_then(|info| update::download(&info, "gui"))
-                        .map(|p| p.display().to_string());
+                    let txp = tx.clone();
+                    let mut last = 0u64;
+                    let mut cb = |done: u64, total: Option<u64>| {
+                        if done - last >= 128 * 1024 || total == Some(done) || last == 0 {
+                            last = done;
+                            let _ = txp.send(Msg::UpdateProgress { done, total });
+                        }
+                    };
+                    let _ = tx.send(Msg::UpdateProgress {
+                        done: 0,
+                        total: None,
+                    });
+                    let r = update::fetch(&settings).and_then(|info| {
+                        update::download_with_progress(&info, "gui", &mut cb)
+                            .map(|p| p.display().to_string())
+                    });
                     let _ = tx.send(Msg::UpdateDownloaded(r));
                 });
             }

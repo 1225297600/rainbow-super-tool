@@ -100,6 +100,7 @@ pub struct App {
     status_error: bool,
     update_state: Option<Result<update::Check, String>>,
     update_download: Option<Result<String, String>>,
+    update_progress: Option<(u64, Option<u64>)>,
     confirm: Option<ConfirmState>,
     refresh_ms: u64,
     titled_zh: bool,
@@ -144,6 +145,7 @@ impl App {
             status_error: false,
             update_state: None,
             update_download: None,
+            update_progress: None,
             confirm: None,
             refresh_ms: s.refresh(),
             titled_zh: i18n::is_zh(),
@@ -232,7 +234,21 @@ impl App {
                     _ => {}
                 },
                 Msg::UpdateChecked(r) => self.update_state = Some(r),
+                Msg::UpdateProgress { done, total } => {
+                    self.update_progress = Some((done, total));
+                    if self
+                        .status
+                        .starts_with(&t("Downloading update", "正在下载更新"))
+                    {
+                        self.status = format!(
+                            "{} {}",
+                            t("Downloading update", "正在下载更新"),
+                            update::progress_text(done, total)
+                        );
+                    }
+                }
                 Msg::UpdateDownloaded(r) => {
+                    self.update_progress = None;
                     self.set_status(
                         match &r {
                             Ok(p) => format!("{} {p}", t("Downloaded:", "已下载：")),
@@ -392,9 +408,11 @@ impl App {
                     let zh = i18n::is_zh();
                     if ui.selectable_label(zh, "中文").clicked() && !zh {
                         i18n::set_zh(true);
+                        settings::save_lang(true);
                     }
                     if ui.selectable_label(!zh, "English").clicked() && zh {
                         i18n::set_zh(false);
+                        settings::save_lang(false);
                     }
                 });
             });
@@ -799,6 +817,22 @@ impl App {
                 }
             }
         }
+        if let Some((done, total)) = self.update_progress {
+            ui.add_space(8.0);
+            ui.label(format!(
+                "{} {}",
+                t("Downloading update", "正在下载更新"),
+                update::progress_text(done, total)
+            ));
+            let frac = (update::progress_percent(done, total).unwrap_or(0.0) / 100.0) as f32;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(320.0, 16.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, 3.0, Color32::from_rgb(40, 40, 50));
+            let mut fill = rect;
+            fill.set_width(rect.width() * frac);
+            ui.painter()
+                .rect_filled(fill, 3.0, Color32::from_rgb(0x32, 0xad, 0xe6));
+        }
         if let Some(Ok(p)) = &self.update_download {
             ui.add_space(6.0);
             ui.label(format!("{} {p}", t("Downloaded to:", "已下载到：")));
@@ -989,22 +1023,6 @@ fn confirm_ui(ctx: &egui::Context, c: &mut ConfirmState, close: &mut Option<bool
         });
 }
 
-/// Is the stress plugin currently running? State text is localized, so accept both.
-fn stress_running(view: Option<&View>) -> bool {
-    let Some(v) = view else {
-        return false;
-    };
-    v.sections
-        .iter()
-        .flat_map(|s| s.rows.iter())
-        .find(|r| r.label == "State" || r.label == "状态")
-        .map(|r| {
-            let val = r.value.to_lowercase();
-            val.starts_with("running") || val.contains("运行中")
-        })
-        .unwrap_or(false)
-}
-
 /// Draw one plugin window's content.
 fn plugin_ui(
     ui: &mut egui::Ui,
@@ -1159,7 +1177,11 @@ fn plugin_ui(
 }
 
 fn stress_bar_ui(ui: &mut egui::Ui, w: &mut PluginWindow, actions: &mut Vec<WinAction>) {
-    let running = stress_running(w.view.as_ref());
+    let running = w
+        .view
+        .as_ref()
+        .map(|v| v.is_running_state())
+        .unwrap_or(false);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.label(RichText::new(t("Load targets", "加压目标")).strong());
         ui.horizontal(|ui| {

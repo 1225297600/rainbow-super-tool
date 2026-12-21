@@ -74,7 +74,11 @@ fn print_help() {
 
 fn main() {
     i18n::apply_env();
-    settings::load().apply_proxy_env();
+    {
+        let st = settings::load();
+        st.apply_proxy_env();
+        st.apply_lang();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = run(&args);
     std::process::exit(code);
@@ -659,7 +663,35 @@ fn cmd_update(args: &[String]) -> i32 {
                 eprintln!("{e}");
                 return 1;
             }
-            match update::fetch(&s).and_then(|i| update::download(&i, actor())) {
+            let tty = std::io::stdout().is_terminal();
+            if tty {
+                print!("{} …", t("Fetching update info", "正在获取更新信息"));
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+            let mut last_bucket = u64::MAX;
+            let res = update::fetch(&s).and_then(|info| {
+                let mut cb = |done: u64, total: Option<u64>| {
+                    let pct = update::progress_percent(done, total).unwrap_or(0.0) as u64;
+                    let bucket = pct / 10;
+                    if tty {
+                        print!(
+                            "\r{} {:>3}% ({:.1} MiB)   ",
+                            t("Downloading", "下载中"),
+                            pct,
+                            done as f64 / 1_048_576.0
+                        );
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                    } else if bucket != last_bucket {
+                        last_bucket = bucket;
+                        println!("{}%", pct);
+                    }
+                };
+                update::download_with_progress(&info, actor(), &mut cb)
+            });
+            if tty {
+                println!();
+            }
+            match res {
                 Ok(p) => {
                     println!("{}: {}", t("downloaded", "已下载"), p.display());
                     0

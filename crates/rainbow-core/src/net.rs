@@ -83,21 +83,48 @@ fn describe(url: &str, e: &ureq::Error, proxy: Option<&str>) -> String {
     }
 }
 
-pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+fn attempt_get(
+    url: &str,
+    agent: &ureq::Agent,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, ureq::Error> {
+    let resp = agent
+        .get(url)
+        .set("User-Agent", "rainbow-super-tool")
+        .call()?;
+    let total = resp
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let mut reader = resp.into_reader().take(64 * 1024 * 1024);
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    let mut done = 0u64;
+    let mut last_report = 0u64;
+    progress(0, total);
+    loop {
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        done += n as u64;
+        if done - last_report >= 128 * 1024 || total == Some(done) {
+            progress(done, total);
+            last_report = done;
+        }
+    }
+    progress(done, total);
+    Ok(buf)
+}
+
+/// GET with progress callback (`done_bytes`, `total_bytes` if Content-Length known).
+pub fn get_bytes_with_progress(
+    url: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
     let proxy = proxy_from_env();
-    let attempt = |agent: &ureq::Agent| -> Result<Vec<u8>, ureq::Error> {
-        let resp = agent
-            .get(url)
-            .set("User-Agent", "rainbow-super-tool")
-            .call()?;
-        let mut buf = Vec::new();
-        resp.into_reader()
-            .take(64 * 1024 * 1024)
-            .read_to_end(&mut buf)?;
-        Ok(buf)
-    };
     let agent = build_agent(proxy.as_deref());
-    match attempt(&agent) {
+    match attempt_get(url, &agent, progress) {
         Ok(v) => Ok(v),
         Err(e) => {
             let first = describe(url, &e, proxy.as_deref());
@@ -105,11 +132,16 @@ pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
             if is_transient_text(&e.to_string()) {
                 std::thread::sleep(Duration::from_secs(1));
                 let agent = build_agent(proxy.as_deref());
-                return attempt(&agent).map_err(|e2| describe(url, &e2, proxy.as_deref()));
+                return attempt_get(url, &agent, progress)
+                    .map_err(|e2| describe(url, &e2, proxy.as_deref()));
             }
             Err(first)
         }
     }
+}
+
+pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    get_bytes_with_progress(url, &mut |_, _| {})
 }
 
 pub fn get_text(url: &str) -> Result<String, String> {

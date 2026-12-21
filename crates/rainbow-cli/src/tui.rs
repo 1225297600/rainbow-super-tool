@@ -19,6 +19,7 @@ use rainbow_core::version as ver;
 use rainbow_core::view::View;
 use serde_json::json;
 use std::io::{IsTerminal, Write};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, MoveTo, Show};
@@ -82,6 +83,13 @@ struct ConfirmState {
     pending: Pending,
 }
 
+/// Background update job messages (check / download run off the event loop).
+enum UpdateJobMsg {
+    CheckDone(Result<update::Check, String>),
+    Progress(u64, Option<u64>),
+    DownloadDone(Result<String, String>),
+}
+
 struct App {
     page: Page,
     sel: usize,
@@ -97,6 +105,8 @@ struct App {
     logs: Vec<audit::Entry>,
     index: Option<Result<Vec<IndexEntry>, String>>,
     update_result: Option<String>,
+    update_job: Option<Receiver<UpdateJobMsg>>,
+    update_progress: Option<(u64, Option<u64>)>,
     confirm: Option<ConfirmState>,
     quit: bool,
     // stress-test page controls
@@ -124,6 +134,8 @@ impl App {
             logs: Vec::new(),
             index: None,
             update_result: None,
+            update_job: None,
+            update_progress: None,
             confirm: None,
             quit: false,
             stress_sel: 0,
@@ -235,7 +247,9 @@ impl App {
                 return Ok(());
             }
             // wait for a key, but wake up in time to refresh the live view
-            let timeout = if matches!(self.page, Page::View(_)) && !self.paused {
+            let timeout = if self.update_job.is_some() {
+                Duration::from_millis(150)
+            } else if matches!(self.page, Page::View(_)) && !self.paused {
                 Duration::from_millis(self.refresh_ms.clamp(200, 2000))
             } else {
                 Duration::from_millis(500)
@@ -250,7 +264,69 @@ impl App {
         }
     }
 
+    fn apply_check_result(r: Result<update::Check, String>) -> String {
+        match r {
+            Ok(update::Check::UpToDate { current, latest }) => {
+                format!("{} {current} ({})", t("up to date:", "已是最新："), latest)
+            }
+            Ok(update::Check::Available(info)) => format!(
+                "{} {} → {}\n{}\n{}",
+                t("update available:", "发现更新："),
+                ver::VERSION,
+                info.version,
+                t("Notes:", "更新说明："),
+                info.notes
+            ),
+            Err(e) => format!("{}: {e}", t("check failed", "检查失败")),
+        }
+    }
+
     fn tick(&mut self) {
+        // background update job (check / download) progress + completion
+        if let Some(rx) = &self.update_job {
+            let mut finished = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(UpdateJobMsg::Progress(done, total)) => {
+                        self.update_progress = Some((done, total));
+                    }
+                    Ok(UpdateJobMsg::CheckDone(r)) => {
+                        self.update_result = Some(Self::apply_check_result(r));
+                        self.update_progress = None;
+                        finished = true;
+                        break;
+                    }
+                    Ok(UpdateJobMsg::DownloadDone(r)) => {
+                        self.update_progress = None;
+                        match r {
+                            Ok(p) => {
+                                self.update_result =
+                                    Some(format!("{}: {}", t("Downloaded", "已下载"), p));
+                                self.set_status(
+                                    format!("{}: {}", t("Downloaded", "已下载"), p),
+                                    false,
+                                );
+                            }
+                            Err(e) => {
+                                self.update_result =
+                                    Some(format!("{}: {e}", t("download failed", "下载失败")));
+                                self.set_status(e, true);
+                            }
+                        }
+                        finished = true;
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+            if finished {
+                self.update_job = None;
+            }
+        }
         let plugin_id = match self.page.clone() {
             Page::View(id) => Some(id),
             Page::Stress => Some("stress-test".to_string()),
@@ -282,7 +358,9 @@ impl App {
             return;
         }
         if matches!(code, KeyCode::Char('l') | KeyCode::Char('L')) {
-            i18n::set_zh(!i18n::is_zh());
+            let zh = !i18n::is_zh();
+            i18n::set_zh(zh);
+            settings::save_lang(zh);
             self.status = t("Language toggled for this run", "本次运行语言已切换").into();
             return;
         }
@@ -722,24 +800,24 @@ impl App {
             KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('q') => self.back(),
             KeyCode::Enter => match self.sel {
                 0 => {
-                    let s = settings::load();
-                    self.update_result = Some(match update::check(&s) {
-                        Ok(update::Check::UpToDate { current, latest }) => format!(
-                            "{} {current} ({})",
-                            t("up to date:", "已是最新："),
-                            if i18n::is_zh() { "最新为" } else { "latest" }
-                        )
-                        .replace("{latest}", &latest),
-                        Ok(update::Check::Available(info)) => format!(
-                            "{} {} → {}\n{}\n{}",
-                            t("update available:", "发现更新："),
-                            ver::VERSION,
-                            info.version,
-                            t("Notes:", "更新说明："),
-                            info.notes
-                        ),
-                        Err(e) => format!("{}: {e}", t("check failed", "检查失败")),
-                    });
+                    if self.update_job.is_some() {
+                        self.set_status(
+                            t("an update task is already running", "已有更新任务在进行")
+                                .to_string(),
+                            true,
+                        );
+                    } else {
+                        let s = settings::load();
+                        let (tx, rx) = mpsc::channel();
+                        std::thread::spawn(move || {
+                            let r = update::check(&s);
+                            let _ = tx.send(UpdateJobMsg::CheckDone(r));
+                        });
+                        self.update_job = Some(rx);
+                        self.update_progress = None;
+                        self.update_result =
+                            Some(t("Checking for updates…", "正在检查更新…").to_string());
+                    }
                 }
                 1 => {
                     let req = confirm::requirement("update.download", "");
@@ -894,12 +972,35 @@ impl App {
                 Err(e) => self.set_status(e, true),
             },
             Pending::UpdateDownload => {
-                match update::fetch(&s).and_then(|i| update::download(&i, Self::actor())) {
-                    Ok(p) => self.set_status(
-                        format!("{}: {}", t("Downloaded", "已下载"), p.display()),
-                        false,
-                    ),
-                    Err(e) => self.set_status(e, true),
+                if self.update_job.is_some() {
+                    self.set_status(
+                        t("an update task is already running", "已有更新任务在进行").to_string(),
+                        true,
+                    );
+                } else {
+                    let s = s.clone();
+                    let actor = Self::actor();
+                    let (tx, rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let mut last = 0u64;
+                        let txp = tx.clone();
+                        let mut cb = |done: u64, total: Option<u64>| {
+                            if done - last >= 128 * 1024 || total == Some(done) || last == 0 {
+                                last = done;
+                                let _ = txp.send(UpdateJobMsg::Progress(done, total));
+                            }
+                        };
+                        let r = update::fetch(&s).and_then(|info| {
+                            update::download_with_progress(&info, actor, &mut cb)
+                                .map(|p| p.display().to_string())
+                        });
+                        let _ = tx.send(UpdateJobMsg::DownloadDone(r));
+                    });
+                    self.update_job = Some(rx);
+                    self.update_progress = Some((0, None));
+                    self.update_result =
+                        Some(t("Fetching update info…", "正在获取更新信息…").to_string());
+                    self.set_status(t("Downloading update…", "正在下载更新…").to_string(), false);
                 }
             }
             Pending::UpdateApply => {
@@ -1352,6 +1453,20 @@ impl App {
             } else {
                 rows.push(format!("   {label}"));
             }
+        }
+        if let Some((done, total)) = self.update_progress {
+            rows.push(String::new());
+            let bar_n = (((update::progress_percent(done, total).unwrap_or(0.0) / 100.0) * 24.0)
+                .round() as usize)
+                .min(24);
+            let bar = format!("{}{}", "█".repeat(bar_n), "░".repeat(24 - bar_n));
+            let line = format!(
+                "{} {} {}",
+                t("Downloading", "下载中"),
+                bar,
+                update::progress_text(done, total)
+            );
+            rows.push(format!("{}{}{RESET}", accent(), line));
         }
         if let Some(x) = &self.update_result {
             rows.push(String::new());
