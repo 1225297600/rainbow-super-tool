@@ -20,7 +20,7 @@
 - `data_dir()`：`RBST_DATA_DIR` > Windows `%APPDATA%\rainbow-super-tool` > `$XDG_DATA_HOME/rainbow-super-tool` > `~/.local/share/rainbow-super-tool`
 - 插件目录 `<data>/plugins/<id>/{plugin.toml,bin/<exe>}`；`state.json` 记录 `seeded`/`removed`
 - 内置插件包查找顺序（`paths::bundled_dirs`）：`RBST_BUNDLED_DIR` > exe 同目录 `plugins/` > `../lib/rainbow-super-tool/plugins` > `../share/rainbow-super-tool/plugins` > debug 构建加 `target/bundled`
-- 默认更新源 `.../releases/latest/download/update.json`、插件索引 `raw.githubusercontent.com/.../main/plugins/index.json`，分别可用 `RBST_UPDATE_URL` / `RBST_INDEX_URL` 覆盖
+- 默认更新源 `.../releases/latest/download/update.json`、插件索引 `.../releases/latest/download/plugins-index.json`（仓库 `plugins/index.json` 是副本，由 `gen-release-meta.py` 同时写），分别可用 `RBST_UPDATE_URL` / `RBST_INDEX_URL` 覆盖；ureq 会读 `HTTPS_PROXY`/`ALL_PROXY` 环境变量
 - GUI 启动页可用 `RBST_PAGE=sysinfo|plugins|update|logs|about` 预设（截图/排障用）；字体覆盖 `RBST_FONT`
 
 ## 插件协议要点

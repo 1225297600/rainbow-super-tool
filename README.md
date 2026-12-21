@@ -88,7 +88,7 @@ default = true                   # 随安装包附带的默认插件
 宿主把 `View`（sections → rows / meters）交给 CLI 和 GUI 各自渲染，插件不画任何界面。
 
 插件包 `.rbtp` = zip（根目录 `plugin.toml` + `bin/<exe>`），安装时校验 sha256，解压拒绝路径穿越。
-索引 `plugins/index.json`（仓库 main 分支）按平台区分：
+索引 `plugins-index.json`（发布在 Release 资产上，默认地址 `.../releases/latest/download/plugins-index.json`）按平台区分：
 
 ```json
 {"plugins":[{"id":"system-info","name":"System Info","version":"0.1.0","description":"...",

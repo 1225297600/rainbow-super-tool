@@ -5,7 +5,7 @@ use crate::paths;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_INDEX_URL: &str =
-    "https://raw.githubusercontent.com/1225297600/rainbow-super-tool/main/plugins/index.json";
+    "https://github.com/1225297600/rainbow-super-tool/releases/latest/download/plugins-index.json";
 pub const DEFAULT_UPDATE_URL: &str =
     "https://github.com/1225297600/rainbow-super-tool/releases/latest/download/update.json";
 

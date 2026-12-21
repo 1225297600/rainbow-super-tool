@@ -86,10 +86,15 @@ def main() -> None:
             }
         )
     index = {"plugins": entries}
+    idx_text = json.dumps(index, indent=2, ensure_ascii=False) + "\n"
     idx_path = ROOT / "plugins" / "index.json"
     idx_path.parent.mkdir(parents=True, exist_ok=True)
-    idx_path.write_text(json.dumps(index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"wrote {out/'update.json'}, {out/'SHA256SUMS'}, {idx_path}")
+    idx_path.write_text(idx_text, encoding="utf-8")
+    # also published as a release asset — the binary's default index URL
+    (out / "plugins-index.json").write_text(idx_text, encoding="utf-8")
+    print(
+        f"wrote {out/'update.json'}, {out/'SHA256SUMS'}, {idx_path}, {out/'plugins-index.json'}"
+    )
 
 
 if __name__ == "__main__":

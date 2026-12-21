@@ -98,5 +98,6 @@ for d in linux win plugins; do
   done
 done
 upload "$OUT/update.json"
+upload "$OUT/plugins-index.json"
 upload "$OUT/SHA256SUMS"
 echo "==> done: https://github.com/$REPO/releases/tag/$TAG"
