@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Package the Windows artifacts for release v<ver>:
+#   release/v<ver>/win/rainbow-super-tool-<ver>-win-x64.zip
+#   release/v<ver>/win/rainbow-super-tool-<ver>-win-x64-setup.exe   (NSIS)
+#   release/v<ver>/plugins/system-info-<ver>-windows-x64.rbtp
+# Expects `cargo build --release --target x86_64-pc-windows-gnu -p rainbow-cli -p rainbow-gui`
+# and scripts/package-plugin.sh ... x86_64-pc-windows-gnu to have run already.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VER="${1:?usage: package-win.sh <version>}"
+cd "$ROOT"
+
+TARGET=x86_64-pc-windows-gnu
+OUT="$ROOT/release/v$VER"
+PLUG_SRC="$ROOT/target/bundled-win/system-info-$TARGET.rbtp"
+BIN_CLI="$ROOT/target/$TARGET/release/rbt.exe"
+BIN_GUI="$ROOT/target/$TARGET/release/rainbow-super-tool.exe"
+test -f "$PLUG_SRC" || { echo "missing plugin package: $PLUG_SRC" >&2; exit 1; }
+test -f "$BIN_CLI" && test -f "$BIN_GUI" || { echo "missing Windows binaries (cargo build --target $TARGET --release)" >&2; exit 1; }
+command -v makensis >/dev/null || { echo "makensis (NSIS) not installed" >&2; exit 1; }
+
+STAGE="$ROOT/target/package/win/rainbow-super-tool-$VER-win-x64"
+rm -rf "$STAGE"
+mkdir -p "$STAGE/plugins" "$OUT/win" "$OUT/plugins"
+
+cp "$BIN_CLI" "$STAGE/rbt.exe"
+cp "$BIN_GUI" "$STAGE/rainbow-super-tool.exe"
+cp "$PLUG_SRC" "$STAGE/plugins/system-info.rbtp"
+cp README.md "$STAGE/README.md"
+cp LICENSE "$STAGE/LICENSE"
+cp "$PLUG_SRC" "$OUT/plugins/system-info-$VER-windows-x64.rbtp"
+
+# ---- portable zip ----
+ZIP="$OUT/win/rainbow-super-tool-$VER-win-x64.zip"
+rm -f "$ZIP"
+python3 - "$ROOT/target/package/win" "rainbow-super-tool-$VER-win-x64" "$ZIP" <<'PY'
+import os, sys, zipfile
+base, top, out = sys.argv[1:4]
+root = os.path.join(base, top)
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for d, _, files in os.walk(root):
+        for f in sorted(files):
+            full = os.path.join(d, f)
+            z.write(full, os.path.join(top, os.path.relpath(full, root)))
+print(out)
+PY
+
+# ---- NSIS installer ----
+LOGO_NSH="$(mktemp --suffix=.nsh)"
+trap 'rm -f "$LOGO_NSH"' EXIT
+python3 - assets/branding/logo.txt "$LOGO_NSH" <<'PY'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().rstrip("\n").split("\n")
+text = "$\\r$\\n".join(lines)
+open(sys.argv[2], "w", encoding="utf-8").write(f'!define LOGOTXT "{text}"\n')
+PY
+SETUP="$OUT/win/rainbow-super-tool-$VER-win-x64-setup.exe"
+makensis -V2 \
+  "-DVERSION=$VER" \
+  "-DINPUT_DIR=$STAGE" \
+  "-DOUTFILE=$SETUP" \
+  "-DICON=$ROOT/assets/branding/rainbow.ico" \
+  "-DLOGO_NSH=$LOGO_NSH" \
+  "$ROOT/packaging/win/rainbow-super-tool.nsi"
+echo "windows packages written to $OUT/win"

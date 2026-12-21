@@ -1,0 +1,1268 @@
+//! Interactive menuconfig-style TUI for `rbt`.
+//!
+//! Layout (classic menuconfig):
+//!   ┌ title ───────────────────────────────────────────────┐
+//!   │  menu list (highlighted selection)   │ description  │
+//!   │                                      │ of selection │
+//!   ├ status ──────────────────────────────────────────────┤
+//!   │ ↑↓ Move  Enter Select  Esc Back  L Language  Q Quit  │
+//!   └──────────────────────────────────────────────────────┘
+
+use rainbow_core::audit;
+use rainbow_core::branding;
+use rainbow_core::confirm::{self, Requirement};
+use rainbow_core::i18n::{self, t};
+use rainbow_core::plugin::{index as pindex, manager, IndexEntry, PluginProc};
+use rainbow_core::settings;
+use rainbow_core::update;
+use rainbow_core::version as ver;
+use rainbow_core::view::View;
+use serde_json::json;
+use std::io::{IsTerminal, Write};
+use std::time::{Duration, Instant};
+
+use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::{execute, queue};
+
+const RESET: &str = "\x1b[0m";
+const BOLD: &str = "\x1b[1m";
+const DIM: &str = "\x1b[2m";
+const REV: &str = "\x1b[7m";
+const RAIN: [(u8, u8, u8); 7] = branding::PALETTE;
+
+fn rgb(r: u8, g: u8, b: u8) -> String {
+    format!("\x1b[38;2;{r};{g};{b}m")
+}
+fn accent() -> String {
+    rgb(0x32, 0xad, 0xe6)
+}
+fn ok_col() -> String {
+    rgb(0x34, 0xc7, 0x59)
+}
+fn warn_col() -> String {
+    rgb(0xff, 0x95, 0x00)
+}
+fn err_col() -> String {
+    rgb(0xff, 0x2d, 0x55)
+}
+
+#[derive(Clone, PartialEq)]
+enum Page {
+    Main,
+    View(String), // plugin id
+    Plugins,
+    Index,
+    Uninstall,
+    Update,
+    Logs,
+    About,
+}
+
+enum Pending {
+    PluginInstall(String),
+    PluginUninstall(String),
+    UpdateDownload,
+    UpdateApply,
+}
+
+struct ConfirmState {
+    action: &'static str,
+    target: String,
+    req: Requirement,
+    input: String,
+    prompt: String,
+    pending: Pending,
+}
+
+struct App {
+    page: Page,
+    sel: usize,
+    scroll: usize,
+    status: String,
+    status_is_error: bool,
+    plugin_proc: Option<(String, Option<PluginProc>)>,
+    view: Option<View>,
+    view_error: Option<String>,
+    last_poll: Option<Instant>,
+    refresh_ms: u64,
+    paused: bool,
+    logs: Vec<audit::Entry>,
+    index: Option<Result<Vec<IndexEntry>, String>>,
+    update_result: Option<String>,
+    confirm: Option<ConfirmState>,
+    quit: bool,
+}
+
+impl App {
+    fn new() -> Self {
+        let s = settings::load();
+        Self {
+            page: Page::Main,
+            sel: 0,
+            scroll: 0,
+            status: t("Ready", "就绪").to_string(),
+            status_is_error: false,
+            plugin_proc: None,
+            view: None,
+            view_error: None,
+            last_poll: None,
+            refresh_ms: s.refresh(),
+            paused: false,
+            logs: Vec::new(),
+            index: None,
+            update_result: None,
+            confirm: None,
+            quit: false,
+        }
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>, err: bool) {
+        self.status = msg.into();
+        self.status_is_error = err;
+    }
+
+    fn actor() -> &'static str {
+        "cli-tui"
+    }
+
+    // ---------- data helpers ----------
+
+    fn poll_params() -> serde_json::Value {
+        json!({
+            "lang": if i18n::is_zh() { "zh" } else { "en" },
+            "toolbox_version": ver::VERSION,
+            "data_dir": rainbow_core::paths::data_dir().display().to_string(),
+            "installed_plugins": manager::installed().len(),
+        })
+    }
+
+    fn ensure_proc(&mut self, plugin_id: &str) {
+        let already = matches!(&self.plugin_proc, Some((id, Some(_))) if id == plugin_id);
+        if already {
+            return;
+        }
+        if let Some((_, Some(mut old))) = self.plugin_proc.take() {
+            old.shutdown();
+        }
+        let Some(p) = manager::find(plugin_id) else {
+            self.view_error = Some(t("plugin is not installed", "插件未安装").to_string());
+            self.plugin_proc = Some((plugin_id.to_string(), None));
+            return;
+        };
+        let manifest = match rainbow_core::PluginManifest::load(&p.dir) {
+            Ok(m) => m,
+            Err(e) => {
+                self.view_error = Some(e);
+                self.plugin_proc = Some((plugin_id.to_string(), None));
+                return;
+            }
+        };
+        match PluginProc::spawn(&p.dir, &manifest) {
+            Ok(proc) => {
+                self.plugin_proc = Some((plugin_id.to_string(), Some(proc)));
+                self.view_error = None;
+                self.last_poll = None;
+            }
+            Err(e) => {
+                self.view_error = Some(e);
+                self.plugin_proc = Some((plugin_id.to_string(), None));
+            }
+        }
+    }
+
+    fn poll_now(&mut self) {
+        let Some((_, Some(proc))) = &mut self.plugin_proc else {
+            return;
+        };
+        match proc.poll_view(Self::poll_params()) {
+            Ok(v) => {
+                self.view = Some(v);
+                self.view_error = None;
+            }
+            Err(e) => self.view_error = Some(e),
+        }
+        self.last_poll = Some(Instant::now());
+    }
+
+    fn refresh_logs(&mut self) {
+        self.logs = audit::tail(500);
+    }
+
+    fn back(&mut self) {
+        self.page = Page::Main;
+        self.sel = 0;
+        self.scroll = 0;
+    }
+
+    // ---------- main loop ----------
+
+    fn run(&mut self) -> std::io::Result<()> {
+        let mut stdout = std::io::stdout();
+        terminal::enable_raw_mode()?;
+        execute!(stdout, EnterAlternateScreen, Hide)?;
+        let res = self.event_loop(&mut stdout);
+        let _ = execute!(stdout, Show, LeaveAlternateScreen);
+        let _ = terminal::disable_raw_mode();
+        res
+    }
+
+    fn event_loop(&mut self, stdout: &mut std::io::Stdout) -> std::io::Result<()> {
+        loop {
+            self.tick();
+            let (w, h) = terminal::size()?;
+            let frame = self.render(w as usize, h as usize);
+            queue!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
+            write!(stdout, "{frame}")?;
+            stdout.flush()?;
+            if self.quit {
+                return Ok(());
+            }
+            // wait for a key, but wake up in time to refresh the live view
+            let timeout = if matches!(self.page, Page::View(_)) && !self.paused {
+                Duration::from_millis(self.refresh_ms.clamp(200, 2000))
+            } else {
+                Duration::from_millis(500)
+            };
+            if event::poll(timeout)? {
+                if let Event::Key(k) = event::read()? {
+                    if k.kind == KeyEventKind::Press {
+                        self.on_key(k.code, k.modifiers);
+                    }
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        if let Page::View(id) = self.page.clone() {
+            self.ensure_proc(&id);
+            let due = self
+                .last_poll
+                .map(|t| t.elapsed() >= Duration::from_millis(self.refresh_ms))
+                .unwrap_or(true);
+            if due && !self.paused {
+                self.poll_now();
+            }
+        }
+    }
+
+    // ---------- key handling ----------
+
+    fn on_key(&mut self, code: KeyCode, mods: KeyModifiers) {
+        if mods.contains(KeyModifiers::CONTROL)
+            && matches!(code, KeyCode::Char('c') | KeyCode::Char('C'))
+        {
+            self.quit = true;
+            return;
+        }
+        if self.confirm.is_some() {
+            self.on_confirm_key(code);
+            return;
+        }
+        if matches!(code, KeyCode::Char('l') | KeyCode::Char('L')) {
+            i18n::set_zh(!i18n::is_zh());
+            self.status = t("Language toggled for this run", "本次运行语言已切换").into();
+            return;
+        }
+        match self.page {
+            Page::Main => self.on_main_key(code),
+            Page::View(_) => self.on_view_key(code),
+            Page::Plugins => self.on_plugins_key(code),
+            Page::Index => self.on_index_key(code),
+            Page::Uninstall => self.on_uninstall_key(code),
+            Page::Update => self.on_update_key(code),
+            Page::Logs => self.on_logs_key(code),
+            Page::About => self.on_about_key(code),
+        }
+    }
+
+    fn main_items() -> Vec<(&'static str, &'static str)> {
+        vec![
+            (
+                t("System Info", "系统信息"),
+                t(
+                    "Hardware / resources / OS / network, live refresh (top-style)",
+                    "硬件参数 / 实时资源 / 系统信息 / 网络信息，top 式动态刷新",
+                ),
+            ),
+            (
+                t("Plugins", "插件管理"),
+                t(
+                    "Manage plugins: list, install from the index, uninstall",
+                    "插件管理：列表、从索引下载安装、卸载",
+                ),
+            ),
+            (
+                t("Update", "更新"),
+                t(
+                    "Check for updates and download the installer",
+                    "检查更新并下载安装包",
+                ),
+            ),
+            (
+                t("Operation Log", "操作日志"),
+                t("Audit trail of every action", "所有操作审计记录"),
+            ),
+            (
+                t("About", "关于"),
+                t("Version, author and logo", "版本、作者与 logo"),
+            ),
+            (t("Quit", "退出"), t("Leave the tool", "退出工具")),
+        ]
+    }
+
+    fn on_main_key(&mut self, code: KeyCode) {
+        let n = Self::main_items().len();
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => self.sel = (self.sel + n - 1) % n,
+            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1) % n,
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char(' ') => match self.sel {
+                0 => {
+                    self.page = Page::View("system-info".into());
+                    self.scroll = 0;
+                    self.paused = false;
+                    self.view = None;
+                    self.last_poll = None;
+                    self.ensure_proc("system-info");
+                    self.poll_now();
+                }
+                1 => {
+                    self.page = Page::Plugins;
+                    self.sel = 0;
+                    self.scroll = 0;
+                }
+                2 => {
+                    self.page = Page::Update;
+                    self.sel = 0;
+                    self.update_result = None;
+                }
+                3 => {
+                    self.page = Page::Logs;
+                    self.scroll = 0;
+                    self.refresh_logs();
+                }
+                4 => {
+                    self.page = Page::About;
+                    self.scroll = 0;
+                }
+                _ => self.quit = true,
+            },
+            KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
+            _ => {}
+        }
+    }
+
+    fn on_view_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left => self.back(),
+            KeyCode::Char('q') => self.back(),
+            KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Down => self.scroll += 1,
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(10),
+            KeyCode::PageDown => self.scroll += 10,
+            KeyCode::Char('p') => {
+                self.paused = !self.paused;
+                self.set_status(
+                    if self.paused {
+                        t("Paused — press P to resume", "已暂停 — 按 P 继续")
+                    } else {
+                        t("Resumed", "已继续")
+                    },
+                    false,
+                );
+            }
+            KeyCode::Char('r') => {
+                self.last_poll = None;
+                self.poll_now();
+            }
+            _ => {}
+        }
+    }
+
+    fn plugins_items(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        for p in manager::installed() {
+            v.push(format!(
+                "{} v{} — {}",
+                p.manifest.id, p.manifest.version, p.manifest.name
+            ));
+        }
+        v.push(t("[ Install plugin from index… ]", "[ 从索引安装插件… ]").to_string());
+        v.push(t("[ Uninstall a plugin… ]", "[ 卸载插件… ]").to_string());
+        v.push(t("[ Back ]", "[ 返回 ]").to_string());
+        v
+    }
+
+    fn on_plugins_key(&mut self, code: KeyCode) {
+        let n = self.plugins_items().len();
+        let installed = manager::installed().len();
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => self.sel = (self.sel + n - 1) % n,
+            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1) % n,
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('q') => self.back(),
+            KeyCode::Char('r') => {
+                self.set_status(t("Reloaded plugin list", "插件列表已刷新"), false);
+            }
+            KeyCode::Enter => {
+                if self.sel < installed {
+                    let id = manager::installed()[self.sel].manifest.id.clone();
+                    self.page = Page::View(id.clone());
+                    self.scroll = 0;
+                    self.paused = false;
+                    self.view = None;
+                    self.last_poll = None;
+                    self.ensure_proc(&id);
+                    self.poll_now();
+                } else if self.sel == installed {
+                    self.page = Page::Index;
+                    self.sel = 0;
+                    self.refresh_index();
+                } else if self.sel == installed + 1 {
+                    self.page = Page::Uninstall;
+                    self.sel = 0;
+                } else {
+                    self.back();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_index(&mut self) {
+        let s = settings::load();
+        self.index = Some(pindex::fetch(&s).map(|i| i.plugins));
+    }
+
+    fn index_entries(&self) -> Vec<IndexEntry> {
+        match &self.index {
+            Some(Ok(v)) => v
+                .iter()
+                .filter(|e| e.matches_this_platform())
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn on_index_key(&mut self, code: KeyCode) {
+        let entries = self.index_entries();
+        let n = entries.len().max(1);
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => self.sel = (self.sel + n - 1) % n,
+            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1) % n,
+            KeyCode::Char('r') => self.refresh_index(),
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('q') => {
+                self.page = Page::Plugins;
+                self.sel = 0;
+            }
+            KeyCode::Enter => {
+                if let Some(e) = entries.get(self.sel) {
+                    let req = confirm::requirement("plugin.install", &e.id);
+                    self.confirm = Some(ConfirmState {
+                        action: "plugin.install",
+                        target: e.id.clone(),
+                        req,
+                        input: String::new(),
+                        prompt: format!(
+                            "{} {} v{} ({})",
+                            t("Install plugin", "安装插件"),
+                            e.id,
+                            e.version,
+                            e.url
+                        ),
+                        pending: Pending::PluginInstall(e.id.clone()),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_uninstall_key(&mut self, code: KeyCode) {
+        let list = manager::installed();
+        let n = list.len();
+        if n == 0 {
+            if matches!(
+                code,
+                KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('q')
+            ) {
+                self.page = Page::Plugins;
+                self.sel = 0;
+            }
+            return;
+        }
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => self.sel = (self.sel + n - 1) % n,
+            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1) % n,
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('q') => {
+                self.page = Page::Plugins;
+                self.sel = 0;
+            }
+            KeyCode::Enter => {
+                let id = list[self.sel.min(n - 1)].manifest.id.clone();
+                let req = confirm::requirement("plugin.uninstall", &id);
+                self.confirm = Some(ConfirmState {
+                    action: "plugin.uninstall",
+                    target: id.clone(),
+                    req,
+                    input: String::new(),
+                    prompt: format!(
+                        "{} {} ({})",
+                        t("Uninstall plugin", "卸载插件"),
+                        id,
+                        t(
+                            "removes its directory under the data dir; cannot be undone",
+                            "会删除数据目录下的插件目录，不可撤销"
+                        )
+                    ),
+                    pending: Pending::PluginUninstall(id),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn update_items(&self) -> Vec<(&'static str, &'static str)> {
+        vec![
+            (
+                t("Check for updates", "检查更新"),
+                t(
+                    "Compare the running version with the latest release",
+                    "与最新 Release 比较版本",
+                ),
+            ),
+            (
+                t("Download update", "下载更新"),
+                t(
+                    "Download the installer for this platform into cache",
+                    "下载本平台安装包到缓存目录",
+                ),
+            ),
+            (
+                t("Apply update (reserved)", "应用更新（预留）"),
+                t(
+                    "Self-update is reserved; v0.1 asks you to run the installer",
+                    "自替换预留，v0.1 只提示手动运行安装包",
+                ),
+            ),
+            (t("Back", "返回"), t("Back to main menu", "回到主菜单")),
+        ]
+    }
+
+    fn on_update_key(&mut self, code: KeyCode) {
+        let n = self.update_items().len();
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => self.sel = (self.sel + n - 1) % n,
+            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1) % n,
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('q') => self.back(),
+            KeyCode::Enter => match self.sel {
+                0 => {
+                    let s = settings::load();
+                    self.update_result = Some(match update::check(&s) {
+                        Ok(update::Check::UpToDate { current, latest }) => format!(
+                            "{} {current} ({})",
+                            t("up to date:", "已是最新："),
+                            if i18n::is_zh() { "最新为" } else { "latest" }
+                        )
+                        .replace("{latest}", &latest),
+                        Ok(update::Check::Available(info)) => format!(
+                            "{} {} → {}\n{}\n{}",
+                            t("update available:", "发现更新："),
+                            ver::VERSION,
+                            info.version,
+                            t("Notes:", "更新说明："),
+                            info.notes
+                        ),
+                        Err(e) => format!("{}: {e}", t("check failed", "检查失败")),
+                    });
+                }
+                1 => {
+                    let req = confirm::requirement("update.download", "");
+                    self.confirm = Some(ConfirmState {
+                        action: "update.download",
+                        target: "latest".into(),
+                        req,
+                        input: String::new(),
+                        prompt: t(
+                            "Download the latest installer into the cache directory?",
+                            "下载最新安装包到缓存目录？",
+                        )
+                        .to_string(),
+                        pending: Pending::UpdateDownload,
+                    });
+                }
+                2 => {
+                    let req = confirm::requirement("update.install", "");
+                    self.confirm = Some(ConfirmState {
+                        action: "update.install",
+                        target: "latest".into(),
+                        req,
+                        input: String::new(),
+                        prompt: t(
+                            "Apply update (reserved): confirm to inspect the downloaded installer",
+                            "应用更新（预留）：确认后查看已下载的安装包",
+                        )
+                        .to_string(),
+                        pending: Pending::UpdateApply,
+                    });
+                }
+                _ => self.back(),
+            },
+            _ => {}
+        }
+    }
+
+    fn on_logs_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('q') => self.back(),
+            KeyCode::Up => self.scroll = self.scroll.saturating_add(1),
+            KeyCode::Down => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Char('r') => self.refresh_logs(),
+            _ => {}
+        }
+    }
+
+    fn on_about_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('q') => self.back(),
+            KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Down => self.scroll += 1,
+            _ => {}
+        }
+    }
+
+    fn on_confirm_key(&mut self, code: KeyCode) {
+        let Some(c) = &mut self.confirm else { return };
+        let simple = matches!(c.req, Requirement::Simple);
+        match code {
+            KeyCode::Esc => {
+                let act = c.action;
+                let target = c.target.clone();
+                self.confirm = None;
+                audit::log(
+                    Self::actor(),
+                    act,
+                    &target,
+                    "cancelled",
+                    "user cancelled at prompt",
+                );
+                self.set_status(t("Cancelled", "已取消"), false);
+            }
+            KeyCode::Char('y') | KeyCode::Char('Y') if simple => {
+                let c = self.confirm.take().unwrap();
+                self.execute_pending(c);
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') if simple => {
+                let c = self.confirm.take().unwrap();
+                audit::log(
+                    Self::actor(),
+                    c.action,
+                    &c.target,
+                    "cancelled",
+                    "user said no",
+                );
+                self.set_status(t("Cancelled", "已取消"), false);
+            }
+            KeyCode::Char(ch) if !simple => c.input.push(ch),
+            KeyCode::Backspace if !simple => {
+                c.input.pop();
+            }
+            KeyCode::Enter if !simple => {
+                let c = self.confirm.take().unwrap();
+                if confirm::check(c.action, &c.target, false, Some(c.input.as_str())).is_ok() {
+                    self.execute_pending(c);
+                } else {
+                    audit::log(
+                        Self::actor(),
+                        c.action,
+                        &c.target,
+                        "refused",
+                        "token mismatch",
+                    );
+                    self.set_status(
+                        format!(
+                            "{} '{}' {}",
+                            t(
+                                "Confirmation token mismatch; expected",
+                                "确认词不匹配，应输入"
+                            ),
+                            c.target,
+                            t("— cancelled", "— 已取消")
+                        ),
+                        true,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn execute_pending(&mut self, c: ConfirmState) {
+        let s = settings::load();
+        match c.pending {
+            Pending::PluginInstall(id) => {
+                match pindex::install_from_index(&s, &id, Self::actor()) {
+                    Ok(m) => {
+                        self.set_status(
+                            format!("{} {} v{}", t("Installed", "已安装"), m.id, m.version),
+                            false,
+                        );
+                        self.refresh_index();
+                    }
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+            Pending::PluginUninstall(id) => match manager::uninstall(&id, Self::actor()) {
+                Ok(()) => {
+                    self.set_status(format!("{} {}", t("Uninstalled", "已卸载"), id), false);
+                    self.page = Page::Plugins;
+                    self.sel = 0;
+                }
+                Err(e) => self.set_status(e, true),
+            },
+            Pending::UpdateDownload => {
+                match update::fetch(&s).and_then(|i| update::download(&i, Self::actor())) {
+                    Ok(p) => self.set_status(
+                        format!("{}: {}", t("Downloaded", "已下载"), p.display()),
+                        false,
+                    ),
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+            Pending::UpdateApply => {
+                let dir = rainbow_core::paths::downloads_dir();
+                let newest = std::fs::read_dir(&dir).ok().and_then(|rd| {
+                    rd.flatten()
+                        .max_by_key(|e| e.metadata().ok().and_then(|m| m.modified().ok()))
+                        .map(|e| e.path())
+                });
+                match newest {
+                    Some(p) => match update::install(&p, Self::actor()) {
+                        Ok(msg) => self.set_status(msg, false),
+                        Err(e) => self.set_status(e, true),
+                    },
+                    None => self.set_status(
+                        t("nothing downloaded yet", "还没有下载过安装包").to_string(),
+                        true,
+                    ),
+                }
+            }
+        }
+    }
+
+    // ---------- rendering ----------
+
+    fn render(&self, w: usize, h: usize) -> String {
+        let mut rows: Vec<String> = Vec::new();
+        let title = format!(
+            "{} v{} — {}{}",
+            ver::APP_NAME,
+            ver::VERSION,
+            match self.page {
+                Page::Main => t("Main Menu", "主菜单"),
+                Page::View(_) => t("System Info (live)", "系统信息（实时刷新）"),
+                Page::Plugins => t("Plugins", "插件管理"),
+                Page::Index => t("Install plugin from index", "从索引安装插件"),
+                Page::Uninstall => t("Uninstall a plugin", "卸载插件"),
+                Page::Update => t("Update", "更新"),
+                Page::Logs => t("Operation Log", "操作日志"),
+                Page::About => t("About", "关于"),
+            },
+            if i18n::is_zh() { " [中文]" } else { " [EN]" }
+        );
+        rows.push(format!("{BOLD}{}{RESET}", accent()) + &title + RESET);
+        rows.push("─".repeat(w.min(200)));
+
+        let body_h = h.saturating_sub(5);
+        match self.page {
+            Page::Main => self.render_main(&mut rows, w, body_h),
+            Page::View(_) => self.render_view(&mut rows, w, body_h),
+            Page::Plugins => self.render_plugins(&mut rows, w, body_h),
+            Page::Index => self.render_index(&mut rows, w, body_h),
+            Page::Uninstall => self.render_uninstall(&mut rows, w, body_h),
+            Page::Update => self.render_update(&mut rows, w, body_h),
+            Page::Logs => self.render_logs(&mut rows, w, body_h),
+            Page::About => self.render_about(&mut rows, w, body_h),
+        }
+        while rows.len() < body_h + 2 {
+            rows.push(String::new());
+        }
+        rows.truncate(body_h + 2);
+
+        rows.push("─".repeat(w.min(200)));
+        // status line
+        let sc = if self.status_is_error {
+            err_col()
+        } else {
+            ok_col()
+        };
+        rows.push(format!(" {sc}{}{RESET}", self.status));
+
+        // confirmation prompt (modal, inside the bottom bar)
+        if let Some(c) = &self.confirm {
+            let simple = matches!(c.req, Requirement::Simple);
+            let line = if simple {
+                format!(
+                    "{BOLD}{}{RESET} {}  [{BOLD}y{RESET}] {} / [{BOLD}n{RESET}] {}",
+                    warn_col(),
+                    c.prompt,
+                    t("yes", "是"),
+                    t("no", "否")
+                )
+            } else {
+                format!(
+                    "{BOLD}{}{RESET} {}\n {} [{BOLD}{}{RESET}] {} ({})",
+                    err_col(),
+                    c.prompt,
+                    t(
+                        "Type the confirmation token and press Enter:",
+                        "请输入确认词并回车："
+                    ),
+                    c.req_token_placeholder(),
+                    c.input,
+                    t("waiting", "等待确认")
+                )
+            };
+            rows.push(line);
+        } else {
+            let hint = match self.page {
+                Page::Main => format!(
+                    "{} {}   {} {}   {} {}   {} {}",
+                    "↑↓",
+                    t("Move", "选择"),
+                    "Enter",
+                    t("Select", "进入"),
+                    "L",
+                    t("Language", "语言"),
+                    "Q",
+                    t("Quit", "退出")
+                ),
+                Page::View(_) => format!(
+                    "↑↓ {}   {} {}   {} {}   {} {}",
+                    t("Scroll", "滚动"),
+                    t("P", "P"),
+                    if self.paused {
+                        t("Resume", "继续")
+                    } else {
+                        t("Pause", "暂停")
+                    },
+                    t("R", "R"),
+                    t("Refresh", "刷新"),
+                    t("Esc", "Esc"),
+                    t("Back", "返回")
+                ),
+                _ => format!(
+                    "↑↓ {}   {} {}   {} {}   {} {}",
+                    t("Move", "选择"),
+                    t("Enter", "Enter"),
+                    t("Select", "进入"),
+                    t("L", "L"),
+                    t("Language", "语言"),
+                    t("Esc", "Esc"),
+                    t("Back", "返回")
+                ),
+            };
+            rows.push(format!("{DIM}{hint}{RESET}"));
+        }
+        rows.join("\r\n")
+    }
+
+    fn render_main(&self, rows: &mut Vec<String>, w: usize, h: usize) {
+        let items = Self::main_items();
+        let left_w = w.saturating_mul(45) / 100;
+        let left_w = left_w.clamp(30, w.saturating_sub(20));
+        // menu list: (label, value on the right of the label)
+        let values = [
+            self.sysinfo_summary(),
+            format!(
+                "{} {}",
+                manager::installed().len(),
+                t("installed", "个已安装")
+            ),
+            t("check / download", "检查 / 下载").to_string(),
+            format!("{} {}", audit::tail(1000).len(), t("entries", "条")),
+            format!("v{}", ver::VERSION),
+            String::new(),
+        ];
+        let desc = items.get(self.sel).map(|i| i.1).unwrap_or("");
+        for (i, (label, _)) in items.iter().enumerate() {
+            let val = &values[i];
+            let plain_len = label.chars().count() + val.chars().count();
+            let mut line = if i == self.sel {
+                format!("{REV} {BOLD}❯ {label}{RESET}")
+            } else {
+                format!("   {label}")
+            };
+            let pad = left_w.saturating_sub(plain_len + 3);
+            if !val.is_empty() && i != self.sel {
+                line.push_str(&format!("{:pad$} {DIM}{val}{RESET}", ""));
+            } else if !val.is_empty() {
+                line.push_str(&format!("{:pad$} {val}{RESET}", ""));
+            }
+            line.push_str(&format!(" {DIM}│{RESET} "));
+            // right pane: description only for selected item
+            if self.sel == i {
+                line.push_str(&format!("{}", desc));
+            }
+            rows.push(line);
+        }
+        let _ = h;
+        // pad to height
+        while rows.len() < h + 2 {
+            rows.push(String::new());
+        }
+    }
+
+    fn sysinfo_summary(&self) -> String {
+        match manager::find("system-info") {
+            Some(p) => format!("v{} {}", p.manifest.version, t("installed", "已安装")),
+            None => t("not installed", "未安装").to_string(),
+        }
+    }
+
+    fn render_view(&self, rows: &mut Vec<String>, w: usize, h: usize) {
+        if let Some(err) = &self.view_error {
+            rows.push(format!("{}{}{RESET}", err_col(), err));
+            rows.push(String::new());
+            rows.push(format!(
+                "{DIM}{}{RESET}",
+                t(
+                    "Install it with: rbt plugin install system-info",
+                    "可用以下命令安装：rbt plugin install system-info"
+                )
+            ));
+            return;
+        }
+        let Some(view) = &self.view else {
+            rows.push(format!("{DIM}{}{RESET}", t("polling plugin…", "正在采集…")));
+            return;
+        };
+        let lines = render_view_lines(view, w, self.paused);
+        let max_scroll = lines.len().saturating_sub(h);
+        let start = self.scroll.min(max_scroll);
+        for l in &lines[start..lines.len().min(start + h)] {
+            rows.push(l.clone());
+        }
+    }
+
+    fn render_plugins(&self, rows: &mut Vec<String>, _w: usize, _h: usize) {
+        let list = manager::installed();
+        let n_installed = list.len();
+        let items = self.plugins_items();
+        let descs: Vec<String> = list
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} ({}){} ({})",
+                    p.manifest.description,
+                    p.dir.display(),
+                    if p.manifest.default {
+                        format!(" [{}]", t("default plugin", "默认插件"))
+                    } else {
+                        String::new()
+                    },
+                    t("protocol", "协议")
+                )
+                .replace("(协议)", "") // keep trailing clean when not localized
+            })
+            .chain([
+                t(
+                    "Download a plugin package from plugins/index.json, verify sha256, install it",
+                    "从 plugins/index.json 下载插件包，校验 sha256 后安装",
+                )
+                .to_string(),
+                t(
+                    "Remove an installed plugin (requires typing the plugin id)",
+                    "卸载已安装插件（必须输入插件 id 确认）",
+                )
+                .to_string(),
+                String::new(),
+            ])
+            .collect();
+        let desc = descs.get(self.sel).cloned().unwrap_or_default();
+        for (i, item) in items.iter().enumerate() {
+            if i == self.sel {
+                rows.push(format!("{REV} {BOLD}❯ {item}{RESET}"));
+            } else {
+                rows.push(format!("   {item}"));
+            }
+        }
+        let _ = n_installed;
+        rows.push(String::new());
+        rows.push(format!("{}{RESET}", desc));
+    }
+
+    fn render_index(&self, rows: &mut Vec<String>, _w: usize, _h: usize) {
+        match &self.index {
+            None => rows.push(format!(
+                "{DIM}{}{RESET}",
+                t("Loading index…", "正在加载索引…")
+            )),
+            Some(Err(e)) => {
+                rows.push(format!("{}{}{RESET}", err_col(), e));
+                rows.push(format!(
+                    "{DIM}{}{RESET}",
+                    t("Press R to retry, Esc to go back", "按 R 重试，Esc 返回")
+                ));
+            }
+            Some(Ok(entries)) => {
+                if entries.is_empty() {
+                    rows.push(t("(index is empty)", "（索引为空）").to_string());
+                }
+                for (i, e) in entries.iter().enumerate() {
+                    let installed = manager::find(&e.id).is_some();
+                    let mark = if installed {
+                        format!("{} ", ok_col()) + "●" + RESET
+                    } else {
+                        "○".to_string()
+                    };
+                    let line = format!(
+                        "{mark} {:<16} {:<8} {}  {}",
+                        e.id, e.version, e.name, e.description
+                    );
+                    if i == self.sel {
+                        rows.push(format!("{REV} {BOLD}❯ {line}{RESET}"));
+                    } else {
+                        rows.push(format!("   {line}"));
+                    }
+                }
+                rows.push(String::new());
+                rows.push(format!(
+                    "{DIM}{}{RESET}",
+                    t(
+                        "● installed  ○ not installed — Enter installs the highlighted entry",
+                        "● 已安装  ○ 未安装 — 回车安装选中项"
+                    )
+                ));
+            }
+        }
+    }
+
+    fn render_uninstall(&self, rows: &mut Vec<String>, _w: usize, _h: usize) {
+        let list = manager::installed();
+        if list.is_empty() {
+            rows.push(t("No plugins installed.", "没有已安装的插件。").to_string());
+            return;
+        }
+        for (i, p) in list.iter().enumerate() {
+            let line = format!(
+                "{:<16} v{:<8} {}{}",
+                p.manifest.id,
+                p.manifest.version,
+                p.manifest.description,
+                if p.manifest.default { " [default]" } else { "" }
+            );
+            if i == self.sel {
+                rows.push(format!("{REV} {BOLD}❯ {line}{RESET}"));
+            } else {
+                rows.push(format!("   {line}"));
+            }
+        }
+        rows.push(String::new());
+        rows.push(format!(
+            "{DIM}{}{RESET}",
+            t(
+                "Enter asks for the typed plugin id before uninstalling",
+                "回车后需输入插件 id 才会卸载"
+            )
+        ));
+    }
+
+    fn render_update(&self, rows: &mut Vec<String>, _w: usize, _h: usize) {
+        rows.push(format!(
+            "{} {} v{}",
+            t("Current version:", "当前版本："),
+            ver::APP_NAME,
+            ver::VERSION
+        ));
+        rows.push(format!(
+            "{}: {}",
+            t("Update feed", "更新源"),
+            settings::load().update_url()
+        ));
+        rows.push(String::new());
+        let items = self.update_items();
+        let descs = &items;
+        for (i, (label, _)) in items.iter().enumerate() {
+            if i == self.sel {
+                rows.push(format!("{REV} {BOLD}❯ {label}{RESET}"));
+            } else {
+                rows.push(format!("   {label}"));
+            }
+        }
+        if let Some(x) = &self.update_result {
+            rows.push(String::new());
+            for l in x.lines() {
+                rows.push(l.to_string());
+            }
+        }
+        rows.push(String::new());
+        if let Some((_, d)) = descs.get(self.sel) {
+            rows.push(format!("{DIM}{d}{RESET}"));
+        }
+    }
+
+    fn render_logs(&self, rows: &mut Vec<String>, w: usize, h: usize) {
+        let total = self.logs.len();
+        let skip = self.scroll.min(total);
+        let take = total.saturating_sub(skip).min(h);
+        rows.push(format!(
+            "{DIM}{} {} · {}: {}{RESET}",
+            t("log file:", "日志文件："),
+            rainbow_core::paths::logs_dir().display(),
+            t("entries", "条数"),
+            total
+        ));
+        for e in self.logs.iter().skip(skip).take(take) {
+            let mut line = audit::format_line(e);
+            if line.chars().count() > w {
+                line = line.chars().take(w.saturating_sub(1)).collect();
+            }
+            let col = if e.result == "error" || e.result == "refused" {
+                err_col()
+            } else if e.result == "cancelled" {
+                warn_col()
+            } else {
+                String::new()
+            };
+            rows.push(format!("{col}{line}{RESET}"));
+        }
+        if total == 0 {
+            rows.push(t("(no log entries yet)", "（暂无日志）").to_string());
+        }
+    }
+
+    fn render_about(&self, rows: &mut Vec<String>, _w: usize, _h: usize) {
+        for (r, line) in branding::LOGO.lines().enumerate() {
+            let mut s = String::new();
+            for (c, ch) in line.chars().enumerate() {
+                if ch == ' ' {
+                    s.push(' ');
+                } else {
+                    let (rr, gg, bb) = RAIN[(r + c) % 7];
+                    s.push_str(&format!("{}{ch}", rgb(rr, gg, bb)));
+                }
+            }
+            rows.push(format!("{s}{RESET}"));
+        }
+        rows.push(String::new());
+        rows.push(format!("{BOLD}{} v{}{RESET}", ver::APP_NAME, ver::VERSION));
+        rows.push(format!("{}: {}", t("Author", "作者"), ver::AUTHOR));
+        rows.push(format!("{}: {}", t("Repository", "仓库"), ver::REPO_URL));
+        rows.push(format!(
+            "{}: {}",
+            t("Data directory", "数据目录"),
+            rainbow_core::paths::data_dir().display()
+        ));
+        rows.push(format!(
+            "{}: {} / {} {}",
+            t("Plugins", "插件"),
+            manager::installed().len(),
+            t("bundled packages", "个内置包"),
+            manager::bundled_packages().len()
+        ));
+        rows.push(format!(
+            "{}: {}",
+            t("Language", "语言"),
+            format!(
+                "{} (RBST_LANG=zh|en)",
+                if i18n::is_zh() { "中文" } else { "English" }
+            )
+        ));
+    }
+}
+
+impl ConfirmState {
+    fn req_token_placeholder(&self) -> String {
+        match &self.req {
+            Requirement::Typed(tok) => format!("{BOLD}{}{RESET}", tok.clone()),
+            _ => String::new(),
+        }
+    }
+}
+
+/// Render a `View` to ANSI lines (neofetch-like coloured labels + bars).
+fn render_view_lines(view: &View, w: usize, dim: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(format!("{BOLD}{}{}{RESET}", accent(), view.title));
+    for sec in &view.sections {
+        lines.push(String::new());
+        lines.push(format!("{BOLD}{}▌ {}{RESET}", warn_col(), sec.title));
+        let label_w = sec
+            .rows
+            .iter()
+            .map(|r| r.label.chars().count())
+            .chain(sec.meters.iter().map(|m| m.label.chars().count()))
+            .max()
+            .unwrap_or(0)
+            .min(22);
+        for row in &sec.rows {
+            let mut line = format!(
+                "{}{:<w$}{RESET}  {}",
+                ok_col(),
+                row.label,
+                row.value,
+                w = label_w
+            );
+            if !row.note.is_empty() {
+                line.push_str(&format!("  {DIM}({}){RESET}", row.note));
+            }
+            lines.push(line);
+        }
+        for m in &sec.meters {
+            let frac = m.fraction();
+            let bar_w = 22usize.min(w.saturating_sub(label_w + 30)).max(8);
+            let filled = (frac * bar_w as f32).round() as usize;
+            let (rr, gg, bb) = if frac > 0.9 {
+                (0xff, 0x2d, 0x55)
+            } else if frac > 0.75 {
+                (0xff, 0x95, 0x00)
+            } else {
+                (0x34, 0xc7, 0x59)
+            };
+            let bar = format!(
+                "{}{}{}{}{RESET}",
+                rgb(rr, gg, bb),
+                "█".repeat(filled),
+                DIM,
+                "░".repeat(bar_w - filled)
+            );
+            lines.push(format!(
+                "{}{:<w$}{RESET}  {}  {}",
+                ok_col(),
+                m.label,
+                bar,
+                m.default_text(),
+                w = label_w
+            ));
+        }
+    }
+    if dim {
+        let _ = dim;
+    }
+    lines
+}
+
+pub fn run() -> i32 {
+    if !std::io::stdout().is_terminal() {
+        eprintln!(
+            "{}",
+            t(
+                "stdout is not a terminal — use `rbt --help` or a subcommand like `rbt sysinfo`",
+                "stdout 不是终端 — 请用 `rbt --help` 或子命令，例如 `rbt sysinfo`"
+            )
+        );
+        return 1;
+    }
+    rainbow_core::plugin::manager::ensure_bundled("cli-tui");
+    let mut app = App::new();
+    match app.run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("tui error: {e}");
+            1
+        }
+    }
+}

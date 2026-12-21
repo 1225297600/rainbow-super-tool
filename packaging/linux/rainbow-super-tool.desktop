@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Rainbow Super Tool
+Name[zh_CN]=彩虹超级工具箱
+Comment=Cross-platform system toolbox (GUI + CLI + plugins)
+Comment[zh_CN]=跨平台系统工具箱（GUI + CLI + 插件）
+Exec=rainbow-super-tool
+Icon=rainbow-super-tool
+Terminal=false
+Categories=Utility;System;
+Keywords=system;info;toolbox;plugin;

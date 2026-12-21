@@ -1,0 +1,18 @@
+[package]
+name = "rainbow-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Rainbow Super Tool — egui desktop toolbox"
+
+[[bin]]
+name = "rainbow-super-tool"
+path = "src/main.rs"
+
+[dependencies]
+rainbow-core = { path = "../rainbow-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+eframe = "=0.31.1"
+ab_glyph = "0.2"

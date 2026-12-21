@@ -1,0 +1,17 @@
+[package]
+name = "rainbow-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "rbt — Rainbow Super Tool CLI (menuconfig-style TUI + subcommands), no GUI dependency"
+
+[[bin]]
+name = "rbt"
+path = "src/main.rs"
+
+[dependencies]
+rainbow-core = { path = "../rainbow-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+crossterm = "0.29"

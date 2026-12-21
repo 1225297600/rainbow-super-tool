@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rainbow-core",
+    "crates/rainbow-cli",
+    "crates/rainbow-gui",
+    "plugins/system-info",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+authors = ["zzl+why"]
+description = "Rainbow Super Tool — cross-platform system toolbox (GUI + CLI + plugins)"
+repository = "https://github.com/1225297600/rainbow-super-tool"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+sha2 = "0.11"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+zip = { version = "8", default-features = false, features = ["deflate"] }
+semver = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true

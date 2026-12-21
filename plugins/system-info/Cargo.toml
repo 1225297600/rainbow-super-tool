@@ -1,0 +1,18 @@
+[package]
+name = "rainbow-plugin-system-info"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Default plugin: hardware / system / network information with live refresh"
+
+[[bin]]
+name = "rainbow-plugin-system-info"
+path = "src/main.rs"
+
+[dependencies]
+rainbow-core = { path = "../../crates/rainbow-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sysinfo = "0.32"
+libc = "0.2"

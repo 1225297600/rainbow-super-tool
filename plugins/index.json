@@ -1,0 +1,24 @@
+{
+  "plugins": [
+    {
+      "id": "system-info",
+      "name": "System Info",
+      "version": "0.1.0",
+      "description": "Hardware, resources, OS and network information with live refresh",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.1.0/system-info-0.1.0-linux-x64.rbtp",
+      "sha256": "85db7e7b5575d70214af4f1f398eaea329c85ace05fd345519a7f3f4fccfe799",
+      "protocol": 1,
+      "platform": "linux-x64"
+    },
+    {
+      "id": "system-info",
+      "name": "System Info",
+      "version": "0.1.0",
+      "description": "Hardware, resources, OS and network information with live refresh",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.1.0/system-info-0.1.0-windows-x64.rbtp",
+      "sha256": "205d2d306071809451bbd81dba62cb381e991e5ce34f3f8653b873b6b4726b44",
+      "protocol": 1,
+      "platform": "windows-x64"
+    }
+  ]
+}
