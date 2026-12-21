@@ -15,7 +15,6 @@ use std::sync::mpsc::{Receiver, Sender};
 
 #[derive(Clone, PartialEq)]
 enum Page {
-    SysInfo,
     Plugin(String),
     Plugins,
     Update,
@@ -67,6 +66,7 @@ pub struct App {
     stress_targets: Vec<String>,
     stress_intensity: u32,
     stress_duration: u64,
+    restart_notice: Option<String>,
 }
 
 impl App {
@@ -78,17 +78,23 @@ impl App {
         let _ = cmd_tx.send(Cmd::RefreshPlugins);
         let _ = cmd_tx.send(Cmd::ReloadLogs);
         let (initial_page, initial_plugin) = match std::env::var("RBST_PAGE").ok().as_deref() {
-            Some("plugins") => (Page::Plugins, "system-info".to_string()),
-            Some("update") => (Page::Update, "system-info".to_string()),
-            Some("logs") => (Page::Logs, "system-info".to_string()),
-            Some("about") => (Page::About, "system-info".to_string()),
+            Some("plugins") => (Page::Plugins, String::new()),
+            Some("update") => (Page::Update, String::new()),
+            Some("logs") => (Page::Logs, String::new()),
+            Some("about") => (Page::About, String::new()),
             Some("stress") => (
                 Page::Plugin("stress-test".into()),
                 "stress-test".to_string(),
             ),
-            _ => (Page::SysInfo, "system-info".to_string()),
+            Some("sysinfo") | Some("system-info") => (
+                Page::Plugin("system-info".into()),
+                "system-info".to_string(),
+            ),
+            _ => (Page::Plugins, String::new()),
         };
-        let _ = cmd_tx.send(Cmd::Subscribe(Some(initial_plugin.clone())));
+        if !initial_plugin.is_empty() {
+            let _ = cmd_tx.send(Cmd::Subscribe(Some(initial_plugin.clone())));
+        }
         Self {
             page: initial_page,
             tx: cmd_tx,
@@ -112,6 +118,7 @@ impl App {
             stress_targets: vec!["cpu".into()],
             stress_intensity: 30,
             stress_duration: 60,
+            restart_notice: None,
         }
     }
 
@@ -151,7 +158,7 @@ impl App {
                     );
                     self.index_requested = true;
                     self.tx.send(Cmd::RefreshIndex).ok();
-                    if matches!(self.page, Page::SysInfo | Page::Plugin(_)) {
+                    if matches!(self.page, Page::Plugin(_)) && !self.view_plugin.is_empty() {
                         let id = self.view_plugin.clone();
                         self.tx.send(Cmd::Subscribe(Some(id))).ok();
                     }
@@ -159,6 +166,27 @@ impl App {
                 Msg::Uninstalled(id) => {
                     self.set_status(format!("{} {}", t("Uninstalled:", "已卸载："), id), false);
                     self.view = None;
+                    self.view_error = None;
+                    self.paused = false;
+                    self.plugins = manager::installed();
+                    let was_viewing = matches!(&self.page, Page::Plugin(p) if *p == id);
+                    if was_viewing {
+                        self.view_plugin.clear();
+                        self.page = Page::Plugins;
+                    }
+                    self.restart_notice = Some(format!(
+                        "{}\n{}",
+                        format!(
+                            "{} {} {}",
+                            t("Plugin", "插件"),
+                            id,
+                            t("has been uninstalled.", "已卸载。")
+                        ),
+                        t(
+                            "Please restart the program for the change to take full effect.",
+                            "请重启程序，卸载才会完全生效。"
+                        )
+                    ));
                 }
                 Msg::ActionResult { name, result } => match (name.as_str(), result) {
                     ("start", Ok(_)) => self.set_status(
@@ -276,11 +304,7 @@ impl App {
 
     fn open_plugin_view(&mut self, id: &str) {
         self.view_plugin = id.to_string();
-        self.page = if id == "system-info" {
-            Page::SysInfo
-        } else {
-            Page::Plugin(id.to_string())
-        };
+        self.page = Page::Plugin(id.to_string());
         self.view = None;
         self.view_error = None;
         self.paused = false;
@@ -307,14 +331,6 @@ impl App {
                 ui.heading(format!("{}", ver::APP_NAME));
                 ui.label(RichText::new(format!("v{}", ver::VERSION)).weak());
                 ui.separator();
-                let sys_selected = self.page == Page::SysInfo;
-                if ui
-                    .selectable_label(sys_selected, t("System Info", "系统信息"))
-                    .clicked()
-                    && !sys_selected
-                {
-                    self.open_plugin_view("system-info");
-                }
                 ui.selectable_value(&mut self.page, Page::Plugins, t("Plugins", "插件"));
                 ui.selectable_value(&mut self.page, Page::Update, t("Update", "更新"));
                 ui.selectable_value(&mut self.page, Page::Logs, t("Operation Log", "操作日志"));
@@ -368,38 +384,40 @@ impl App {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| plugin_id.clone());
             ui.heading(title);
-            ui.separator();
-            let mut ms = self.refresh_ms;
-            egui::ComboBox::from_id_salt("refresh_ms")
-                .selected_text(format!("{:.1}s", ms as f64 / 1000.0))
-                .show_ui(ui, |ui| {
-                    for v in [500u64, 1000, 2000, 5000] {
-                        ui.selectable_value(&mut ms, v, format!("{:.1}s", v as f64 / 1000.0));
-                    }
-                });
-            if ms != self.refresh_ms {
-                self.refresh_ms = ms;
-                self.tx.send(Cmd::SetRefreshMs(ms)).ok();
-            }
-            ui.label(t("refresh", "刷新间隔"));
-            if ui
-                .button(if self.paused {
-                    t("Resume", "继续")
-                } else {
-                    t("Pause", "暂停")
-                })
-                .clicked()
-            {
-                self.paused = !self.paused;
-                let sub = if self.paused {
-                    None
-                } else {
-                    Some(plugin_id.clone())
-                };
-                self.tx.send(Cmd::Subscribe(sub)).ok();
-            }
-            if ui.button(t("Refresh now", "立即刷新")).clicked() && !self.paused {
-                self.tx.send(Cmd::PollNow).ok();
+            if plugin_id != "stress-test" {
+                ui.separator();
+                let mut ms = self.refresh_ms;
+                egui::ComboBox::from_id_salt("refresh_ms")
+                    .selected_text(format!("{:.1}s", ms as f64 / 1000.0))
+                    .show_ui(ui, |ui| {
+                        for v in [500u64, 1000, 2000, 5000] {
+                            ui.selectable_value(&mut ms, v, format!("{:.1}s", v as f64 / 1000.0));
+                        }
+                    });
+                if ms != self.refresh_ms {
+                    self.refresh_ms = ms;
+                    self.tx.send(Cmd::SetRefreshMs(ms)).ok();
+                }
+                ui.label(t("refresh", "刷新间隔"));
+                if ui
+                    .button(if self.paused {
+                        t("Resume", "继续")
+                    } else {
+                        t("Pause", "暂停")
+                    })
+                    .clicked()
+                {
+                    self.paused = !self.paused;
+                    let sub = if self.paused {
+                        None
+                    } else {
+                        Some(plugin_id.clone())
+                    };
+                    self.tx.send(Cmd::Subscribe(sub)).ok();
+                }
+                if ui.button(t("Refresh now", "立即刷新")).clicked() && !self.paused {
+                    self.tx.send(Cmd::PollNow).ok();
+                }
             }
         });
         ui.separator();
@@ -932,6 +950,29 @@ impl App {
         });
     }
 
+    fn restart_modal(&mut self, ctx: &egui::Context) {
+        let Some(msg) = self.restart_notice.clone() else {
+            return;
+        };
+        let mut close = false;
+        egui::Window::new(t("Restart required", "需要重启"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(msg.as_str());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(t("OK", "好")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.restart_notice = None;
+        }
+    }
+
     fn confirm_modal(&mut self, ctx: &egui::Context) {
         if self.confirm.is_none() {
             return;
@@ -1128,12 +1169,13 @@ impl eframe::App for App {
         self.top_bar(ctx);
         self.bottom_bar(ctx);
         egui::CentralPanel::default().show(ctx, |ui| match self.page.clone() {
-            Page::SysInfo | Page::Plugin(_) => self.view_page(ui),
+            Page::Plugin(_) => self.view_page(ui),
             Page::Plugins => self.plugins_page(ui),
             Page::Update => self.update_page(ui),
             Page::Logs => self.logs_page(ui),
             Page::About => self.about_page(ui),
         });
         self.confirm_modal(ctx);
+        self.restart_modal(ctx);
     }
 }

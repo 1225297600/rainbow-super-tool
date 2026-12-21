@@ -22,14 +22,15 @@
 - 内置插件包查找顺序（`paths::bundled_dirs`）：`RBST_BUNDLED_DIR` > exe 同目录 `plugins/` > `../lib/rainbow-super-tool/plugins` > `../share/rainbow-super-tool/plugins` > debug 构建加 `target/bundled`
 - 默认更新源 `.../releases/latest/download/update.json`、插件索引 `.../releases/latest/download/plugins-index.json`（仓库 `plugins/index.json` 是副本，由 `gen-release-meta.py` 同时写），分别可用 `RBST_UPDATE_URL` / `RBST_INDEX_URL` 覆盖
 - **代理**：ureq 2 的 `try_proxy_from_env` 在未开 `proxy-from-env` feature 时默认关闭 → `net::get_bytes` 自己按 `RBST_PROXY` > `HTTPS_PROXY` > `ALL_PROXY` > `HTTP_PROXY` 选代理并 `AgentBuilder::proxy(Proxy::new)` 显式传入；`settings.toml` 的 `proxy` 字段在 CLI/GUI 启动时由 `Settings::apply_proxy_env()` 写入 `RBST_PROXY`。0.1.0 曾因此直连 GitHub 超时（Linux 读超时报 `Resource temporarily unavailable (os error 11)`），0.1.1 修复：连接 10s / 读 30s / 写 10s，瞬时错误重试一次，错误信息带代理提示
-- GUI 启动页可用 `RBST_PAGE=sysinfo|stress|plugins|update|logs|about` 预设（截图/排障用）；字体覆盖 `RBST_FONT`
+- GUI 启动页可用 `RBST_PAGE=plugins|stress|sysinfo|update|logs|about` 预设（默认 plugins；sysinfo/stress 打开对应插件视图，截图/排障用）；字体覆盖 `RBST_FONT`
 
 ## 插件协议要点
 
 - 行分隔 JSON：`{"id":N,"method":"describe|poll|action|shutdown","params":{...}}` → `{"id":N,"ok":true,"result":...}` / `{"id":N,"ok":false,"error":"..."}`
 - `poll` 返回 `rainbow_core::view::View`（title + sections[{title, rows[label,value,note], meters[label,value,total,unit,text]}] + 可选 `charts[{title, unit, series[{name, points, color}]}]`，points 是最近 120 个采样，`Series::push_capped`/`sparkline` 提供环形缓冲与字符迷你图）；宿主在 params 里带 `lang/toolbox_version/data_dir/installed_plugins`
 - `action`：`params.name` + `params.arg`，插件自定义（stress-test 支持 `start {targets[], intensity, duration_s}` / `stop` / `status`）；CLI `rbt plugin action <id> <name> [--arg json] [--yes]` 或 `--targets/--intensity/--duration`；`start` 成功后 CLI 保持进程滚动打印视图直到停止；GUI 走 `Cmd::PluginAction` + `Msg::ActionResult`
-- 插件页「Open」打开任意插件的通用 View 页（含 charts 折线图），不再硬编码 system-info；`Page::Plugin(id)` 与 `Page::SysInfo` 共用 `view_page`；`stress-test` 页顶部多一条控制条（目标勾选 / 强度 / 时长 / Start / Stop）
+- 插件视图页：GUI 不再有独立的 System Info 页签；顶栏只有 插件 / 更新 / 操作日志 / 关于，默认打开插件页，任意插件从插件页「打开」进入 `Page::Plugin(id)` 通用 View 页（含 charts 折线图，`draw_chart` 用 painter 画线）；`stress-test` 视图不显示刷新间隔/暂停/立即刷新控件，worker 对 stress-test 固定 1 s 轮询（`refresh_ms` 不生效）；视图页顶部另有 stress-test 控制条（目标勾选 / 强度 / 时长 / Start / Stop）
+- 卸载插件后：GUI 弹「需要重启」模态窗（`Msg::Uninstalled` 刷新已安装列表、若正在看该插件则退回插件页并清空订阅），CLI TUI 状态行与 `rbt plugin uninstall` 输出都带「请重启程序使卸载生效」
 - 插件进程按 `(plugin_id)` 常驻，宿主每次 poll 复用；`PluginProc::spawn` 校验 `protocol == 1`
 - 插件索引条目带 `platform`（`linux-x64`/`windows-x64`/`any`），安装时优先匹配本平台
 - 插件包 `.rbtp` 是 zip：根 `plugin.toml` + `bin/<exe>`；解包用 `enclosed_name()` 拒路径穿越，`bin/` 下强制 0755
@@ -56,7 +57,7 @@
 
 - `cargo test --workspace`：core 16 项 + GUI 字体 1 项等
 - CLI TUI 验法：`printf ' '; sleep; printf 'q' | script -q -c "stty rows 45 cols 130; ./target/debug/rbt" /tmp/x.log`（`\r` 经 script 管道不可靠，用空格/回车真终端）
-- GUI 截图：`xvfb-run -a --server-args="-screen 0 1400x900x24" bash -c './target/debug/rainbow-super-tool & sleep 4; import -window root /tmp/x.png; kill $!'`，配 `RBST_DATA_DIR`/`RBST_BUNDLED_DIR`/`RBST_PAGE`
+- GUI 截图：`xvfb-run -a --server-args="-screen 0 1400x900x24" bash -c './target/debug/rainbow-super-tool & sleep 4; import -window root /tmp/x.png; kill $!'`，配 `RBST_DATA_DIR`/`RBST_BUNDLED_DIR`/`RBST_PAGE`。自动化点击/输入用 python3 + Xlib XTEST（`/tmp/rbt-click.py`、`/tmp/rbt-type.py`，输入前必须先 `set_input_focus` 到窗口，否则按键不到）；测插件页卸载需设 `RBST_PROXY`，否则 worker 卡在索引网络请求上命令排队
 - Windows 静态验：`file` 要 PE32+；`objdump -p | grep Subsystem` 对 GUI 是 Windows GUI；导入表不得含 `libgcc_s_seh-1.dll`/`libwinpthread-1.dll`
 
 ## 打包与发布

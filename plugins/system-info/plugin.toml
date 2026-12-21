@@ -1,6 +1,6 @@
 id = "system-info"
 name = "System Info"
-version = "0.2.0"
+version = "0.2.1"
 description = "Hardware, resources, OS and network information with live refresh"
 protocol = 1
 exec = "bin/rainbow-plugin-system-info"

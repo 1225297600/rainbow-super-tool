@@ -200,7 +200,12 @@ pub fn spawn(
             last_poll: None,
         };
         loop {
-            let refresh = Duration::from_millis(w.settings.refresh());
+            let refresh_ms = if w.subscribed.as_deref() == Some("stress-test") {
+                1000
+            } else {
+                w.settings.refresh()
+            };
+            let refresh = Duration::from_millis(refresh_ms);
             let wait = match (&w.subscribed, w.last_poll) {
                 (Some(_), Some(t)) => refresh
                     .saturating_sub(t.elapsed())
@@ -215,9 +220,14 @@ pub fn spawn(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             if w.subscribed.is_some() {
+                let refresh_ms = if w.subscribed.as_deref() == Some("stress-test") {
+                    1000
+                } else {
+                    w.settings.refresh()
+                };
                 let due = w
                     .last_poll
-                    .map(|t| t.elapsed() >= Duration::from_millis(w.settings.refresh()))
+                    .map(|t| t.elapsed() >= Duration::from_millis(refresh_ms))
                     .unwrap_or(true);
                 if due {
                     w.poll();

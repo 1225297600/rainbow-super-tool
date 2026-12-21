@@ -883,7 +883,15 @@ impl App {
             }
             Pending::PluginUninstall(id) => match manager::uninstall(&id, Self::actor()) {
                 Ok(()) => {
-                    self.set_status(format!("{} {}", t("Uninstalled", "已卸载"), id), false);
+                    self.set_status(
+                        format!(
+                            "{} {} — {}",
+                            t("Uninstalled", "已卸载"),
+                            id,
+                            t("please restart rbt", "请重启 rbt 使卸载生效")
+                        ),
+                        false,
+                    );
                     self.page = Page::Plugins;
                     self.sel = 0;
                 }

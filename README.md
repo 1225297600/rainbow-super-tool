@@ -16,12 +16,12 @@ CLI 可独立安装、独立运行，不依赖 GUI。
 
 GitHub Release 页：<https://github.com/1225297600/rainbow-super-tool/releases>
 
-- **Linux（.deb）**：`sudo apt install ./rainbow-super-tool_0.2.0_amd64.deb`
+- **Linux（.deb）**：`sudo apt install ./rainbow-super-tool_0.2.1_amd64.deb`
   - 安装后：`rbt`（命令行）、`rainbow-super-tool`（GUI，应用菜单里也有）
-  - 只想要 CLI：解压 `rainbow-super-tool-0.2.0-linux-x64.tar.gz`，把 `rbt` 拷到 `PATH`，`plugins/system-info.rbtp` 与 `plugins/stress-test.rbtp` 放在 `rbt` 同目录的 `plugins/` 下（或 `/usr/lib/rainbow-super-tool/plugins/`）
-- **Windows（安装包）**：运行 `rainbow-super-tool-0.2.0-win-x64-setup.exe`（NSIS，需管理员安装到 Program Files）
+  - 只想要 CLI：解压 `rainbow-super-tool-0.2.1-linux-x64.tar.gz`，把 `rbt` 拷到 `PATH`，`plugins/system-info.rbtp` 与 `plugins/stress-test.rbtp` 放在 `rbt` 同目录的 `plugins/` 下（或 `/usr/lib/rainbow-super-tool/plugins/`）
+- **Windows（安装包）**：运行 `rainbow-super-tool-0.2.1-win-x64-setup.exe`（NSIS，需管理员安装到 Program Files）
   - 安装完成页显示字符画 logo、版本与作者；开始菜单有 GUI 与 `rbt (CLI)` 快捷方式
-  - 便携版：`rainbow-super-tool-0.2.0-win-x64.zip`
+  - 便携版：`rainbow-super-tool-0.2.1-win-x64.zip`
   - GNU 产物未签名，首次运行 SmartScreen 会提示「未知发布者」
 
 首次启动会把随包的默认插件（`system-info.rbtp`、`stress-test.rbtp`）解到数据目录并记审计日志；之后可以卸载它们，不会自动重装（可再从插件索引装回）。
@@ -50,10 +50,10 @@ rbt update apply --confirm INSTALL           # 预留：v0.1 只提示运行安�
 
 ## GUI
 
-- 顶部：系统信息 / 插件 / 更新 / 操作日志 / 关于 + 右上角 `English | 中文`
-- 系统信息页：刷新间隔（0.5/1/2/5 s）、暂停、立即刷新；RAM/Swap/磁盘用进度条；GPU 段显示型号/驱动/显存/占用/温度
-- 压力测试页（插件页「打开」或进入 stress-test）：勾选 CPU / GPU / 磁盘 / 内存、强度滑块（10–100%）、时长（30/60/120/300 s 或不限），开始需确认弹窗；运行时以折线图显示用量、温度、磁盘吞吐、OS 延迟曲线
-- 插件页：已安装列表（卸载需输入插件 id 确认）、索引列表（安装需确认）
+- 顶部：插件 / 更新 / 操作日志 / 关于 + 右上角 `English | 中文`（系统信息不再单独占一个页签，从插件页「打开」进入）
+- 系统信息页（插件页打开 system-info）：刷新间隔（0.5/1/2/5 s）、暂停、立即刷新；RAM/Swap/磁盘用进度条；GPU 段显示型号/驱动/显存/占用/温度
+- 压力测试页（插件页「打开」stress-test）：勾选 CPU / GPU / 磁盘 / 内存、强度滑块（10–100%）、时长（30/60/120/300 s 或不限），开始需确认弹窗；固定每 1 s 自动采样，没有刷新/暂停控件；运行时以折线图显示用量、温度、磁盘吞吐、OS 延迟曲线
+- 插件页：已安装列表（卸载需输入插件 id 确认，卸载后弹窗提示重启程序）、索引列表（安装需确认）
 - 更新页：当前版本、检查更新、下载更新（确认）、应用更新（预留，确认词 `INSTALL`）
 - 底部：状态行 + 最近 3 条操作日志；「操作日志」页可看全部
 - 「关于」页显示彩虹字符画 logo、版本、作者 `zzl+why`、数据目录（logo 只出现在这类特殊位置，其它功能页不引用）
@@ -72,7 +72,7 @@ plugins/<id>/bin/<exe>
 ```toml
 id = "system-info"
 name = "System Info"
-version = "0.2.0"
+version = "0.2.1"
 description = "..."
 protocol = 1                     # 必须等于宿主的 protocol（1），否则拒绝加载
 exec = "bin/rainbow-plugin-system-info"   # Windows 自动补 .exe
@@ -84,7 +84,7 @@ default = true                   # 随安装包附带的默认插件
 
 ```
 -> {"id":1,"method":"describe","params":{}}
--> {"id":2,"method":"poll","params":{"lang":"en","toolbox_version":"0.2.0","data_dir":"...","installed_plugins":1}}
+-> {"id":2,"method":"poll","params":{"lang":"en","toolbox_version":"0.2.1","data_dir":"...","installed_plugins":1}}
 -> {"id":3,"method":"action","params":{"name":"start","arg":{"targets":["cpu"],"intensity":30,"duration_s":60}}}   # 插件自定义动作
 -> {"id":4,"method":"shutdown","params":{}}
 <- {"id":2,"ok":true,"result":{ "title":"System Info", "sections":[...], "charts":[{"title":"Usage","unit":"%","series":[{"name":"CPU %","points":[12.5,34.0],"color":"#32ade6"}]}] }}
@@ -105,8 +105,8 @@ default = true                   # 随安装包附带的默认插件
 索引 `plugins-index.json`（发布在 Release 资产上，默认地址 `.../releases/latest/download/plugins-index.json`）按平台区分：
 
 ```json
-{"plugins":[{"id":"system-info","name":"System Info","version":"0.2.0","description":"...",
-  "url":"https://github.com/1225297600/rainbow-super-tool/releases/download/v0.2.0/system-info-0.2.0-linux-x64.rbtp",
+{"plugins":[{"id":"system-info","name":"System Info","version":"0.2.1","description":"...",
+  "url":"https://github.com/1225297600/rainbow-super-tool/releases/download/v0.2.1/system-info-0.2.1-linux-x64.rbtp",
   "sha256":"...","protocol":1,"platform":"linux-x64"}]}
 ```
 
@@ -150,11 +150,11 @@ cargo run -p rainbow-gui                                # 开发运行 GUI
 RBST_BUNDLED_DIR=$PWD/target/bundled cargo run -p rainbow-cli -- sysinfo
 
 # 一键打包（Linux + Windows 交叉编译，产物落 release/v<ver>/）
-bash scripts/build-all.sh 0.2.0
-bash scripts/build-all.sh --only linux 0.2.0
+bash scripts/build-all.sh 0.2.1
+bash scripts/build-all.sh --only linux 0.2.1
 
 # 上传到 GitHub Release 页（读取 ~/.git-credentials，创建 tag/release 并上传资产）
-TAG_PUSH=1 bash scripts/publish-release.sh 0.2.0
+TAG_PUSH=1 bash scripts/publish-release.sh 0.2.1
 ```
 
 要求：Linux 主机 + rust（含 `x86_64-pc-windows-gnu` 目标）+ `mingw-w64` + `nsis`（makensis）+ `dpkg-deb`。

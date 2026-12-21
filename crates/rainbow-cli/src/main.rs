@@ -412,7 +412,15 @@ fn cmd_plugin(args: &[String]) -> i32 {
             }
             match manager::uninstall(id, actor()) {
                 Ok(()) => {
-                    println!("{} {}", t("uninstalled", "已卸载"), id);
+                    println!(
+                        "{} {} — {}",
+                        t("uninstalled", "已卸载"),
+                        id,
+                        t(
+                            "please restart the program for the change to take effect",
+                            "请重启程序使卸载生效"
+                        )
+                    );
                     0
                 }
                 Err(e) => {
