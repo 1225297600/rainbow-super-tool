@@ -11,6 +11,8 @@ use rainbow_core::view::{Meter, Row, Section, View};
 use serde_json::{json, Value};
 use std::time::Instant;
 
+mod gpu;
+
 struct SystemInfoPlugin {
     // static
     cpu_brand: String,
@@ -26,6 +28,7 @@ struct SystemInfoPlugin {
     components: sysinfo::Components,
     disks: sysinfo::Disks,
     networks: sysinfo::Networks,
+    gpu: gpu::GpuProbe,
     last_poll: Option<Instant>,
     exit: bool,
 }
@@ -363,6 +366,7 @@ impl SystemInfoPlugin {
             components: sysinfo::Components::new_with_refreshed_list(),
             disks: sysinfo::Disks::new_with_refreshed_list(),
             networks: sysinfo::Networks::new_with_refreshed_list(),
+            gpu: gpu::GpuProbe::new(),
             last_poll: None,
             exit: false,
         }
@@ -615,6 +619,43 @@ impl SystemInfoPlugin {
             });
         }
 
+        // --- GPU (live: util / temp / VRAM via nvidia-smi, sysfs or WMI) ---
+        let mut gpu_rows = Vec::new();
+        for (i, g) in self.gpu.poll().iter().enumerate() {
+            let mut parts: Vec<String> = Vec::new();
+            if !g.driver.is_empty() {
+                parts.push(format!("{} {}", t("driver", "驱动"), g.driver));
+            }
+            match (g.mem_used_mb, g.mem_total_mb) {
+                (Some(u), Some(tot)) => {
+                    parts.push(format!("{} {:.0}/{:.0} MiB", t("VRAM", "显存"), u, tot))
+                }
+                (None, Some(tot)) => parts.push(format!("{} {:.0} MiB", t("VRAM", "显存"), tot)),
+                _ => {}
+            }
+            if let Some(u) = g.util_pct {
+                parts.push(format!("{} {:.0}%", t("util", "占用"), u));
+            }
+            if let Some(tc) = g.temp_c {
+                parts.push(format!("{:.0}°C", tc));
+            }
+            if !g.source.is_empty() {
+                parts.push(format!("[{}]", g.source));
+            }
+            gpu_rows.push(Row {
+                label: format!("GPU {i}"),
+                value: g.name.clone(),
+                note: parts.join(" · "),
+            });
+        }
+        if gpu_rows.is_empty() {
+            gpu_rows.push(Row {
+                label: "GPU".into(),
+                value: t("none detected", "未检测到").into(),
+                note: "/sys/class/drm · nvidia-smi · WMI".into(),
+            });
+        }
+
         View {
             title: t("System Info", "系统信息").to_string(),
             sections: vec![
@@ -629,6 +670,11 @@ impl SystemInfoPlugin {
                     meters: res_meters,
                 },
                 Section {
+                    title: t("GPU", "显卡信息").into(),
+                    rows: gpu_rows,
+                    meters: vec![],
+                },
+                Section {
                     title: t("System", "系统信息").into(),
                     rows: sys_rows,
                     meters: vec![],
@@ -639,6 +685,7 @@ impl SystemInfoPlugin {
                     meters: vec![],
                 },
             ],
+            charts: vec![],
         }
     }
 }

@@ -50,7 +50,7 @@ def main() -> None:
     update = {
         "version": ver,
         "published_at": "",
-        "notes": "Initial release: GUI + CLI (menuconfig-style TUI), plugin host with default system-info plugin, operation log, destructive-op confirmation, update page/commands.",
+        "notes": f"v{ver}: Stress Test plugin (CPU / GPU / disk / memory stress with usage, temperature, disk throughput and OS latency curves) and GPU info in System Info.",
         "assets": assets,
     }
     (out / "update.json").write_text(json.dumps(update, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -66,6 +66,16 @@ def main() -> None:
     (out / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     # plugin index (repo file) — one entry per platform package
+    plugin_meta = {
+        "system-info": (
+            "System Info",
+            "Hardware, resources, GPU, OS and network information with live refresh",
+        ),
+        "stress-test": (
+            "Stress Test",
+            "CPU / GPU / disk / memory stress with live usage, temperature and OS latency curves",
+        ),
+    }
     entries = []
     for p in sorted(plug_dir.iterdir()) if plug_dir.is_dir() else []:
         if not p.name.endswith(".rbtp"):
@@ -73,12 +83,17 @@ def main() -> None:
         plat = "linux-x64" if p.name.endswith("-linux-x64.rbtp") else (
             "windows-x64" if p.name.endswith("-windows-x64.rbtp") else "any"
         )
+        pid = next((k for k in plugin_meta if p.name.startswith(k + "-")), None)
+        if pid is None:
+            print(f"warning: unknown plugin package {p.name}", file=sys.stderr)
+            continue
+        name, desc = plugin_meta[pid]
         entries.append(
             {
-                "id": "system-info",
-                "name": "System Info",
+                "id": pid,
+                "name": name,
                 "version": ver,
-                "description": "Hardware, resources, OS and network information with live refresh",
+                "description": desc,
                 "url": f"{base}/{p.name}",
                 "sha256": sha256(p),
                 "protocol": 1,

@@ -48,6 +48,14 @@ fn print_help() {
     println!("  rbt plugin install <id> [--yes]");
     println!("  rbt plugin uninstall <id> --confirm <id>");
     println!("  rbt plugin run <id> [--json]");
+    println!("  rbt plugin action <id> <action> [--arg '<json>'] [--yes]");
+    println!(
+        "                           {}",
+        t(
+            "e.g. stress-test start: --targets cpu,mem --intensity 30 --duration 60",
+            "如 stress-test start: --targets cpu,mem --intensity 30 --duration 60"
+        )
+    );
     println!("  rbt log [--tail N] [--json]");
     println!("  rbt update check [--json]");
     println!("  rbt update download [--yes]");
@@ -305,6 +313,28 @@ fn print_view_plain_str(v: &View, color: bool) -> String {
             }
         }
     }
+    // charts: sparklines
+    for c in &v.charts {
+        let unit = if c.unit.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", c.unit)
+        };
+        if color {
+            out.push_str(&format!("\n\x1b[1;36m{{{}}}{unit}\x1b[0m\n", c.title));
+        } else {
+            out.push_str(&format!("\n{{{}}}{unit}\n", c.title));
+        }
+        for s in &c.series {
+            let (lo, hi) = s.min_max().unwrap_or((0.0, 0.0));
+            out.push_str(&format!(
+                "  {:<10} {}  last {:.1}  min {lo:.1} max {hi:.1}\n",
+                s.name,
+                s.sparkline(40),
+                s.last().unwrap_or(0.0)
+            ));
+        }
+    }
     out
 }
 
@@ -386,6 +416,114 @@ fn cmd_plugin(args: &[String]) -> i32 {
                     0
                 }
                 Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "action" => {
+            let (Some(id), Some(name)) = (
+                rest.first().map(|s| s.as_str()),
+                rest.get(1).map(|s| s.as_str()),
+            ) else {
+                eprintln!(
+                    "usage: rbt plugin action <id> <action> [--arg '<json>'] [--targets cpu,mem] [--intensity N] [--duration S] [--yes]"
+                );
+                return 2;
+            };
+            let audit_action = match name {
+                "start" => "stress.start",
+                "stop" => "stress.stop",
+                _ => "plugin.action",
+            };
+            if let Err(e) = confirm::check(
+                audit_action,
+                id,
+                has_flag(rest, "--yes"),
+                flag_value(rest, "--confirm"),
+            ) {
+                eprintln!("{e}");
+                audit::log(actor(), audit_action, id, "refused", &e);
+                return 1;
+            }
+            let arg: serde_json::Value = if let Some(raw) = flag_value(rest, "--arg") {
+                match serde_json::from_str(raw) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("bad --arg JSON: {e}");
+                        return 2;
+                    }
+                }
+            } else if name == "start" {
+                let targets: Vec<String> = flag_value(rest, "--targets")
+                    .map(|s| {
+                        s.split(',')
+                            .map(|x| x.trim().to_string())
+                            .filter(|x| !x.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec!["cpu".to_string()]);
+                let mut v = json!({"targets": targets});
+                if let Some(n) = flag_value(rest, "--intensity").and_then(|s| s.parse::<u32>().ok())
+                {
+                    v["intensity"] = json!(n);
+                }
+                if let Some(n) = flag_value(rest, "--duration").and_then(|s| s.parse::<u64>().ok())
+                {
+                    v["duration_s"] = json!(n);
+                }
+                v
+            } else {
+                json!({})
+            };
+            let Some(p) = manager::find(id) else {
+                eprintln!("plugin '{id}' is not installed");
+                return 1;
+            };
+            let Ok(m) = rainbow_core::PluginManifest::load(&p.dir) else {
+                eprintln!("bad manifest");
+                return 1;
+            };
+            let mut proc = match rainbow_core::PluginProc::spawn(&p.dir, &m) {
+                Ok(x) => x,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            match proc.action(name, arg) {
+                Ok(v) => {
+                    let detail = serde_json::to_string(&v).unwrap_or_default();
+                    audit::log(actor(), audit_action, id, "ok", &detail);
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or(detail));
+                    // For `start` actions (stress test), stay attached and print live
+                    // views until the plugin reports it stopped (duration elapsed).
+                    // The plugin process only lives as long as this one does.
+                    if v.get("started").and_then(|x| x.as_bool()) == Some(true) {
+                        let color =
+                            std::io::stdout().is_terminal() && !has_flag(rest, "--no-color");
+                        let tty = std::io::stdout().is_terminal();
+                        let interval = settings::load().refresh();
+                        loop {
+                            std::thread::sleep(std::time::Duration::from_millis(interval));
+                            let Ok(view) = proc.poll_view(poll_params()) else {
+                                break;
+                            };
+                            if tty {
+                                print!("\x1b[2J\x1b[H");
+                            }
+                            print_view_plain(&view, color);
+                            let st = proc.action("status", json!({})).unwrap_or(json!({}));
+                            if st.get("running").and_then(|x| x.as_bool()) != Some(true) {
+                                break;
+                            }
+                            let _ = std::io::Write::flush(&mut std::io::stdout());
+                        }
+                    }
+                    0
+                }
+                Err(e) => {
+                    audit::log(actor(), audit_action, id, "error", &e);
                     eprintln!("{e}");
                     1
                 }

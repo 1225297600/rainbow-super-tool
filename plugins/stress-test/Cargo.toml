@@ -1,0 +1,17 @@
+[package]
+name = "rainbow-plugin-stress-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Stress test plugin: CPU / GPU / disk / memory load with live usage, temperature and OS-latency curves"
+
+[[bin]]
+name = "rainbow-plugin-stress-test"
+path = "src/main.rs"
+
+[dependencies]
+rainbow-core = { path = "../../crates/rainbow-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sysinfo = "0.32"

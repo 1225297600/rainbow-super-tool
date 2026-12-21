@@ -10,12 +10,13 @@ use rainbow_core::plugin::{manager, IndexEntry};
 use rainbow_core::settings;
 use rainbow_core::update;
 use rainbow_core::version as ver;
-use rainbow_core::view::View;
+use rainbow_core::view::{Chart, View};
 use std::sync::mpsc::{Receiver, Sender};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Page {
     SysInfo,
+    Plugin(String),
     Plugins,
     Update,
     Logs,
@@ -27,6 +28,11 @@ enum Pending {
     UninstallPlugin(String),
     DownloadUpdate,
     ApplyUpdate,
+    StressStart {
+        targets: Vec<String>,
+        intensity: u32,
+        duration_s: u64,
+    },
 }
 
 struct ConfirmState {
@@ -57,6 +63,10 @@ pub struct App {
     paused: bool,
     sysinfo_install_requested: bool,
     titled_zh: bool,
+    view_plugin: String,
+    stress_targets: Vec<String>,
+    stress_intensity: u32,
+    stress_duration: u64,
 }
 
 impl App {
@@ -67,14 +77,18 @@ impl App {
         worker::spawn(cmd_rx, msg_tx, s.clone());
         let _ = cmd_tx.send(Cmd::RefreshPlugins);
         let _ = cmd_tx.send(Cmd::ReloadLogs);
-        let _ = cmd_tx.send(Cmd::Subscribe(Some("system-info".to_string())));
-        let initial_page = match std::env::var("RBST_PAGE").ok().as_deref() {
-            Some("plugins") => Page::Plugins,
-            Some("update") => Page::Update,
-            Some("logs") => Page::Logs,
-            Some("about") => Page::About,
-            _ => Page::SysInfo,
+        let (initial_page, initial_plugin) = match std::env::var("RBST_PAGE").ok().as_deref() {
+            Some("plugins") => (Page::Plugins, "system-info".to_string()),
+            Some("update") => (Page::Update, "system-info".to_string()),
+            Some("logs") => (Page::Logs, "system-info".to_string()),
+            Some("about") => (Page::About, "system-info".to_string()),
+            Some("stress") => (
+                Page::Plugin("stress-test".into()),
+                "stress-test".to_string(),
+            ),
+            _ => (Page::SysInfo, "system-info".to_string()),
         };
+        let _ = cmd_tx.send(Cmd::Subscribe(Some(initial_plugin.clone())));
         Self {
             page: initial_page,
             tx: cmd_tx,
@@ -94,6 +108,10 @@ impl App {
             paused: false,
             sysinfo_install_requested: false,
             titled_zh: i18n::is_zh(),
+            view_plugin: initial_plugin,
+            stress_targets: vec!["cpu".into()],
+            stress_intensity: 30,
+            stress_duration: 60,
         }
     }
 
@@ -133,16 +151,27 @@ impl App {
                     );
                     self.index_requested = true;
                     self.tx.send(Cmd::RefreshIndex).ok();
-                    if self.page == Page::SysInfo {
-                        self.tx
-                            .send(Cmd::Subscribe(Some("system-info".into())))
-                            .ok();
+                    if matches!(self.page, Page::SysInfo | Page::Plugin(_)) {
+                        let id = self.view_plugin.clone();
+                        self.tx.send(Cmd::Subscribe(Some(id))).ok();
                     }
                 }
                 Msg::Uninstalled(id) => {
                     self.set_status(format!("{} {}", t("Uninstalled:", "已卸载："), id), false);
                     self.view = None;
                 }
+                Msg::ActionResult { name, result } => match (name.as_str(), result) {
+                    ("start", Ok(_)) => self.set_status(
+                        t("Stress test started", "压力测试已启动").to_string(),
+                        false,
+                    ),
+                    ("stop", Ok(_)) => self.set_status(
+                        t("Stress test stopped", "压力测试已停止").to_string(),
+                        false,
+                    ),
+                    (_, Err(e)) => self.set_status(e, true),
+                    _ => {}
+                },
                 Msg::UpdateChecked(r) => self.update_state = Some(r),
                 Msg::UpdateDownloaded(r) => {
                     self.set_status(
@@ -221,7 +250,41 @@ impl App {
                     ),
                 }
             }
+            Pending::StressStart {
+                targets,
+                intensity,
+                duration_s,
+            } => {
+                self.tx
+                    .send(Cmd::PluginAction {
+                        id: "stress-test".into(),
+                        name: "start".into(),
+                        arg: serde_json::json!({
+                            "targets": targets,
+                            "intensity": intensity,
+                            "duration_s": duration_s
+                        }),
+                    })
+                    .ok();
+                self.set_status(
+                    t("Starting stress test…", "正在启动压力测试…").to_string(),
+                    false,
+                );
+            }
         }
+    }
+
+    fn open_plugin_view(&mut self, id: &str) {
+        self.view_plugin = id.to_string();
+        self.page = if id == "system-info" {
+            Page::SysInfo
+        } else {
+            Page::Plugin(id.to_string())
+        };
+        self.view = None;
+        self.view_error = None;
+        self.paused = false;
+        self.tx.send(Cmd::Subscribe(Some(id.to_string()))).ok();
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
@@ -244,7 +307,14 @@ impl App {
                 ui.heading(format!("{}", ver::APP_NAME));
                 ui.label(RichText::new(format!("v{}", ver::VERSION)).weak());
                 ui.separator();
-                ui.selectable_value(&mut self.page, Page::SysInfo, t("System Info", "系统信息"));
+                let sys_selected = self.page == Page::SysInfo;
+                if ui
+                    .selectable_label(sys_selected, t("System Info", "系统信息"))
+                    .clicked()
+                    && !sys_selected
+                {
+                    self.open_plugin_view("system-info");
+                }
                 ui.selectable_value(&mut self.page, Page::Plugins, t("Plugins", "插件"));
                 ui.selectable_value(&mut self.page, Page::Update, t("Update", "更新"));
                 ui.selectable_value(&mut self.page, Page::Logs, t("Operation Log", "操作日志"));
@@ -287,10 +357,17 @@ impl App {
             });
     }
 
-    fn system_info_page(&mut self, ui: &mut egui::Ui) {
-        let installed = self.plugins.iter().any(|p| p.manifest.id == "system-info");
+    fn view_page(&mut self, ui: &mut egui::Ui) {
+        let plugin_id = self.view_plugin.clone();
+        let installed = self.plugins.iter().any(|p| p.manifest.id == plugin_id);
         ui.horizontal(|ui| {
-            ui.heading(t("System Info", "系统信息"));
+            let title = self
+                .view
+                .as_ref()
+                .map(|v| v.title.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| plugin_id.clone());
+            ui.heading(title);
             ui.separator();
             let mut ms = self.refresh_ms;
             egui::ComboBox::from_id_salt("refresh_ms")
@@ -317,7 +394,7 @@ impl App {
                 let sub = if self.paused {
                     None
                 } else {
-                    Some("system-info".to_string())
+                    Some(plugin_id.clone())
                 };
                 self.tx.send(Cmd::Subscribe(sub)).ok();
             }
@@ -327,30 +404,42 @@ impl App {
         });
         ui.separator();
         if !installed {
-            ui.label(t(
-                "The default System Info plugin is not installed.",
-                "默认的系统信息插件未安装。",
+            ui.label(format!(
+                "{} '{}' {}",
+                t("Plugin", "插件"),
+                plugin_id,
+                t("is not installed.", "未安装。")
             ));
             if ui
-                .button(t(
-                    "Install system-info from index",
-                    "从索引安装 system-info",
+                .button(format!(
+                    "{} {} {}",
+                    t("Install", "从索引安装"),
+                    plugin_id,
+                    t("from index", "")
                 ))
                 .clicked()
             {
+                let pid = plugin_id.clone();
                 self.open_confirm(
                     "plugin.install",
-                    "system-info",
-                    t(
-                        "Install the system-info plugin from the plugin index?",
-                        "从插件索引安装 system-info 插件？",
-                    )
-                    .to_string(),
-                    Pending::InstallPlugin("system-info".into()),
+                    &pid,
+                    format!(
+                        "{} {}?",
+                        t(
+                            "Install plugin from the plugin index:",
+                            "从插件索引安装插件？"
+                        ),
+                        pid
+                    ),
+                    Pending::InstallPlugin(plugin_id.clone()),
                 );
             }
             self.request_index();
             return;
+        }
+        if plugin_id == "stress-test" {
+            self.stress_bar(ui);
+            ui.separator();
         }
         if let Some(err) = &self.view_error {
             ui.colored_label(Color32::from_rgb(0xff, 0x45, 0x3a), err);
@@ -423,7 +512,122 @@ impl App {
                     });
                     ui.add_space(6.0);
                 }
+                for ch in &view.charts {
+                    draw_chart(ui, ch);
+                    ui.add_space(6.0);
+                }
             });
+    }
+
+    fn stress_bar(&mut self, ui: &mut egui::Ui) {
+        let running = self
+            .view
+            .as_ref()
+            .and_then(|v| {
+                v.sections
+                    .iter()
+                    .flat_map(|s| s.rows.iter())
+                    .find(|r| r.label == "State")
+            })
+            .map(|r| r.value.starts_with("running"))
+            .unwrap_or(false);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new(t("Load targets", "加压目标")).strong());
+            ui.horizontal(|ui| {
+                for (id, label) in [
+                    ("cpu", t("CPU", "CPU")),
+                    ("gpu", t("GPU", "GPU")),
+                    ("disk", t("Disk", "磁盘")),
+                    ("mem", t("Memory", "内存")),
+                ] {
+                    let mut on = self.stress_targets.iter().any(|x| x == id);
+                    if ui.checkbox(&mut on, label).changed() {
+                        if on {
+                            if !self.stress_targets.iter().any(|x| x == id) {
+                                self.stress_targets.push(id.to_string());
+                            }
+                        } else {
+                            self.stress_targets.retain(|x| x != id);
+                        }
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(t("Intensity", "强度"));
+                ui.add(egui::Slider::new(&mut self.stress_intensity, 10..=100).suffix("%"));
+                ui.separator();
+                ui.label(t("Duration", "时长"));
+                for (secs, label) in [
+                    (30u64, "30s".to_string()),
+                    (60, "60s".to_string()),
+                    (120, "120s".to_string()),
+                    (300, "300s".to_string()),
+                    (0, t("unlimited", "不限").to_string()),
+                ] {
+                    ui.selectable_value(&mut self.stress_duration, secs, label);
+                }
+            });
+            ui.horizontal(|ui| {
+                let can_start = !self.stress_targets.is_empty() && !running;
+                if ui
+                    .add_enabled(
+                        can_start,
+                        egui::Button::new(t("Start stress test", "开始压力测试")),
+                    )
+                    .clicked()
+                {
+                    let targets = self.stress_targets.clone();
+                    let intensity = self.stress_intensity;
+                    let duration_s = self.stress_duration;
+                    let msg = format!(
+                        "{}: {} · {}% · {}\n{}",
+                        t("Start stress test", "启动压力测试"),
+                        targets.join(", "),
+                        intensity,
+                        if duration_s == 0 {
+                            t("unlimited", "不限").to_string()
+                        } else {
+                            format!("{duration_s}s")
+                        },
+                        t(
+                            "This loads the machine (CPU / memory / disk / GPU). Start gently, one level at a time.",
+                            "这会为机器加压（CPU / 内存 / 磁盘 / GPU），请从低强度开始一档档抬。"
+                        )
+                    );
+                    self.open_confirm(
+                        "stress.start",
+                        "stress-test",
+                        msg,
+                        Pending::StressStart {
+                            targets,
+                            intensity,
+                            duration_s,
+                        },
+                    );
+                }
+                if ui
+                    .add_enabled(
+                        running,
+                        egui::Button::new(t("Stop", "停止")),
+                    )
+                    .clicked()
+                {
+                    self.tx
+                        .send(Cmd::PluginAction {
+                            id: "stress-test".into(),
+                            name: "stop".into(),
+                            arg: serde_json::json!({}),
+                        })
+                        .ok();
+                }
+                if self.stress_targets.is_empty() {
+                    ui.label(
+                        RichText::new(t("pick at least one target", "请至少勾选一项"))
+                            .color(Color32::from_rgb(0xff, 0x95, 0x00)),
+                    );
+                }
+            });
+        });
     }
 
     fn plugins_page(&mut self, ui: &mut egui::Ui) {
@@ -469,9 +673,8 @@ impl App {
                             );
                         }
                         if ui.button(t("Open", "打开")).clicked() {
-                            self.page = Page::SysInfo;
-                            self.view = None;
-                            self.tx.send(Cmd::Subscribe(Some(p.manifest.id.clone()))).ok();
+                            let id = p.manifest.id.clone();
+                            self.open_plugin_view(&id);
                         }
                     });
                 });
@@ -801,13 +1004,131 @@ impl App {
     }
 }
 
+fn parse_hex_color(s: &str, fallback: Color32) -> Color32 {
+    if s.len() == 7 && s.starts_with('#') {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&s[1..3], 16),
+            u8::from_str_radix(&s[3..5], 16),
+            u8::from_str_radix(&s[5..7], 16),
+        ) {
+            return Color32::from_rgb(r, g, b);
+        }
+    }
+    fallback
+}
+
+fn draw_chart(ui: &mut egui::Ui, chart: &Chart) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(&chart.title)
+                    .strong()
+                    .size(15.0)
+                    .color(Color32::from_rgb(0xff, 0x95, 0x00)),
+            );
+            if !chart.unit.is_empty() {
+                ui.label(RichText::new(format!("[{}]", chart.unit)).weak());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for s in chart.series.iter().rev() {
+                    let col = parse_hex_color(&s.color, Color32::from_rgb(0x32, 0xad, 0xe6));
+                    let last = s.points.last().copied().unwrap_or(f64::NAN);
+                    let text = if last.is_finite() {
+                        format!("● {} {:.1}", s.name, last)
+                    } else {
+                        format!("● {}", s.name)
+                    };
+                    ui.label(RichText::new(text).color(col).size(12.0));
+                }
+            });
+        });
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for s in &chart.series {
+            for &p in &s.points {
+                if p.is_finite() {
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        if !lo.is_finite() || !hi.is_finite() {
+            ui.label(RichText::new(t("no samples yet", "暂无采样")).weak());
+            return;
+        }
+        if (hi - lo).abs() < 1e-9 {
+            let pad = if hi.abs() < 1.0 { 1.0 } else { hi.abs() * 0.1 };
+            lo -= pad;
+            hi += pad;
+        }
+        let span = hi - lo;
+        let width = ui.available_width().clamp(240.0, 760.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 130.0), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 4.0, Color32::from_rgb(24, 26, 32));
+        for i in 0..=2 {
+            let frac = i as f32 / 2.0;
+            let y = rect.bottom() - frac * rect.height();
+            p.line_segment(
+                [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                egui::Stroke::new(1.0_f32, Color32::from_rgb(44, 48, 58)),
+            );
+        }
+        p.text(
+            egui::pos2(rect.left() + 4.0, rect.top() + 8.0),
+            egui::Align2::LEFT_CENTER,
+            format!("{hi:.1}"),
+            FontId::monospace(10.0),
+            Color32::from_rgb(120, 126, 140),
+        );
+        p.text(
+            egui::pos2(rect.left() + 4.0, rect.bottom() - 8.0),
+            egui::Align2::LEFT_CENTER,
+            format!("{lo:.1}"),
+            FontId::monospace(10.0),
+            Color32::from_rgb(120, 126, 140),
+        );
+        let n = chart
+            .series
+            .iter()
+            .map(|s| s.points.len())
+            .max()
+            .unwrap_or(0);
+        let x_at = |i: usize| -> f32 {
+            if n > 1 {
+                rect.left() + rect.width() * i as f32 / (n as f32 - 1.0)
+            } else {
+                rect.right()
+            }
+        };
+        let y_at = |v: f64| -> f32 {
+            let frac = ((v - lo) / span) as f32;
+            (rect.bottom() - 4.0 - frac * (rect.height() - 8.0)).clamp(rect.top(), rect.bottom())
+        };
+        for s in &chart.series {
+            if s.points.len() < 2 {
+                continue;
+            }
+            let col = parse_hex_color(&s.color, Color32::from_rgb(0x32, 0xad, 0xe6));
+            let pts: Vec<egui::Pos2> = s
+                .points
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| egui::pos2(x_at(i), y_at(v)))
+                .collect();
+            p.add(egui::Shape::line(pts, egui::Stroke::new(1.6_f32, col)));
+            let last = *s.points.last().unwrap();
+            p.circle_filled(egui::pos2(x_at(s.points.len() - 1), y_at(last)), 3.0, col);
+        }
+    });
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick(ctx);
         self.top_bar(ctx);
         self.bottom_bar(ctx);
-        egui::CentralPanel::default().show(ctx, |ui| match self.page {
-            Page::SysInfo => self.system_info_page(ui),
+        egui::CentralPanel::default().show(ctx, |ui| match self.page.clone() {
+            Page::SysInfo | Page::Plugin(_) => self.view_page(ui),
             Page::Plugins => self.plugins_page(ui),
             Page::Update => self.update_page(ui),
             Page::Logs => self.logs_page(ui),

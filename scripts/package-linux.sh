@@ -12,11 +12,13 @@ VER="${1:?usage: package-linux.sh <version>}"
 cd "$ROOT"
 
 OUT="$ROOT/release/v$VER"
-PLUG_SRC="$ROOT/target/bundled/system-info-host.rbtp"
 BIN_CLI="$ROOT/target/release/rbt"
 BIN_GUI="$ROOT/target/release/rainbow-super-tool"
-test -f "$PLUG_SRC" || { echo "missing plugin package: $PLUG_SRC" >&2; exit 1; }
+PLUGIN_IDS=(system-info stress-test)
 test -f "$BIN_CLI" && test -f "$BIN_GUI" || { echo "missing release binaries (cargo build --release)" >&2; exit 1; }
+for id in "${PLUGIN_IDS[@]}"; do
+  test -f "$ROOT/target/bundled/$id-host.rbtp" || { echo "missing plugin package: $id" >&2; exit 1; }
+done
 
 STAGE="$ROOT/target/package/linux/rainbow-super-tool-$VER-linux-x64"
 rm -rf "$STAGE"
@@ -24,10 +26,12 @@ mkdir -p "$STAGE/plugins" "$OUT/linux" "$OUT/plugins"
 
 cp "$BIN_CLI" "$STAGE/rbt"
 cp "$BIN_GUI" "$STAGE/rainbow-super-tool"
-cp "$PLUG_SRC" "$STAGE/plugins/system-info.rbtp"
+for id in "${PLUGIN_IDS[@]}"; do
+  cp "$ROOT/target/bundled/$id-host.rbtp" "$STAGE/plugins/$id.rbtp"
+  cp "$ROOT/target/bundled/$id-host.rbtp" "$OUT/plugins/$id-$VER-linux-x64.rbtp"
+done
 cp README.md "$STAGE/README.md"
 cp LICENSE "$STAGE/LICENSE"
-cp "$PLUG_SRC" "$OUT/plugins/system-info-$VER-linux-x64.rbtp"
 
 # ---- tar.gz ----
 tar -C "$ROOT/target/package/linux" -czf "$OUT/linux/rainbow-super-tool-$VER-linux-x64.tar.gz" \
@@ -44,7 +48,9 @@ mkdir -p "$DEB/DEBIAN" "$DEB/usr/bin" \
 
 cp "$BIN_CLI" "$DEB/usr/bin/rbt"
 cp "$BIN_GUI" "$DEB/usr/bin/rainbow-super-tool"
-cp "$PLUG_SRC" "$DEB/usr/lib/rainbow-super-tool/plugins/system-info.rbtp"
+for id in "${PLUGIN_IDS[@]}"; do
+  cp "$ROOT/target/bundled/$id-host.rbtp" "$DEB/usr/lib/rainbow-super-tool/plugins/$id.rbtp"
+done
 cp packaging/linux/rainbow-super-tool.desktop "$DEB/usr/share/applications/"
 cp assets/branding/rainbow-256.png "$DEB/usr/share/icons/hicolor/256x256/apps/rainbow-super-tool.png"
 cp README.md LICENSE "$DEB/usr/share/doc/rainbow-super-tool/"

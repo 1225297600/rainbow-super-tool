@@ -9,7 +9,7 @@
 ## 硬约束（需求口径）
 
 1. CLI 不能依赖 GUI：`cargo tree -p rainbow-cli | grep -c eframe` 必须为 0。
-2. 功能都是插件（方案 B：外部进程 + stdio JSON-RPC）；`system-info` 是默认插件，随安装包附带，首次启动由 `plugin::manager::ensure_bundled` 解包到数据目录；卸载后记在 `state.json.removed`，不会再自动装回。
+2. 功能都是插件（方案 B：外部进程 + stdio JSON-RPC）；`system-info` 与 `stress-test` 是默认插件，随安装包附带，首次启动由 `plugin::manager::ensure_bundled` 解包到数据目录；卸载后记在 `state.json.removed`，不会再自动装回。
 3. 默认语言英文，`RBST_LANG=zh` / 界面切换；语言不落盘（`core::i18n`）。
 4. Logo 只在特殊位置出现：`rbt version`/`about`、CLI TUI About 页、GUI About 页、Windows NSIS 安装完成页。系统信息等功能页不显示 logo。唯一来源 `scripts/gen-logo.py` → `assets/branding/*`。
 5. 破坏性操作必须二次确认，策略表唯一源 `crates/rainbow-core/src/confirm.rs`；带确认词的操作（uninstall=插件 id、update.install=INSTALL、cache.purge=PURGE、config.reset=RESET）裸 `--yes` 不通过。
@@ -22,12 +22,14 @@
 - 内置插件包查找顺序（`paths::bundled_dirs`）：`RBST_BUNDLED_DIR` > exe 同目录 `plugins/` > `../lib/rainbow-super-tool/plugins` > `../share/rainbow-super-tool/plugins` > debug 构建加 `target/bundled`
 - 默认更新源 `.../releases/latest/download/update.json`、插件索引 `.../releases/latest/download/plugins-index.json`（仓库 `plugins/index.json` 是副本，由 `gen-release-meta.py` 同时写），分别可用 `RBST_UPDATE_URL` / `RBST_INDEX_URL` 覆盖
 - **代理**：ureq 2 的 `try_proxy_from_env` 在未开 `proxy-from-env` feature 时默认关闭 → `net::get_bytes` 自己按 `RBST_PROXY` > `HTTPS_PROXY` > `ALL_PROXY` > `HTTP_PROXY` 选代理并 `AgentBuilder::proxy(Proxy::new)` 显式传入；`settings.toml` 的 `proxy` 字段在 CLI/GUI 启动时由 `Settings::apply_proxy_env()` 写入 `RBST_PROXY`。0.1.0 曾因此直连 GitHub 超时（Linux 读超时报 `Resource temporarily unavailable (os error 11)`），0.1.1 修复：连接 10s / 读 30s / 写 10s，瞬时错误重试一次，错误信息带代理提示
-- GUI 启动页可用 `RBST_PAGE=sysinfo|plugins|update|logs|about` 预设（截图/排障用）；字体覆盖 `RBST_FONT`
+- GUI 启动页可用 `RBST_PAGE=sysinfo|stress|plugins|update|logs|about` 预设（截图/排障用）；字体覆盖 `RBST_FONT`
 
 ## 插件协议要点
 
 - 行分隔 JSON：`{"id":N,"method":"describe|poll|action|shutdown","params":{...}}` → `{"id":N,"ok":true,"result":...}` / `{"id":N,"ok":false,"error":"..."}`
-- `poll` 返回 `rainbow_core::view::View`（title + sections[{title, rows[label,value,note], meters[label,value,total,unit,text]}]）；宿主在 params 里带 `lang/toolbox_version/data_dir/installed_plugins`
+- `poll` 返回 `rainbow_core::view::View`（title + sections[{title, rows[label,value,note], meters[label,value,total,unit,text]}] + 可选 `charts[{title, unit, series[{name, points, color}]}]`，points 是最近 120 个采样，`Series::push_capped`/`sparkline` 提供环形缓冲与字符迷你图）；宿主在 params 里带 `lang/toolbox_version/data_dir/installed_plugins`
+- `action`：`params.name` + `params.arg`，插件自定义（stress-test 支持 `start {targets[], intensity, duration_s}` / `stop` / `status`）；CLI `rbt plugin action <id> <name> [--arg json] [--yes]` 或 `--targets/--intensity/--duration`；`start` 成功后 CLI 保持进程滚动打印视图直到停止；GUI 走 `Cmd::PluginAction` + `Msg::ActionResult`
+- 插件页「Open」打开任意插件的通用 View 页（含 charts 折线图），不再硬编码 system-info；`Page::Plugin(id)` 与 `Page::SysInfo` 共用 `view_page`；`stress-test` 页顶部多一条控制条（目标勾选 / 强度 / 时长 / Start / Stop）
 - 插件进程按 `(plugin_id)` 常驻，宿主每次 poll 复用；`PluginProc::spawn` 校验 `protocol == 1`
 - 插件索引条目带 `platform`（`linux-x64`/`windows-x64`/`any`），安装时优先匹配本平台
 - 插件包 `.rbtp` 是 zip：根 `plugin.toml` + `bin/<exe>`；解包用 `enclosed_name()` 拒路径穿越，`bin/` 下强制 0755
@@ -38,7 +40,17 @@
 - 静态：架构、CPU 型号、物理/逻辑核、核心类型（Linux：`/sys/devices/cpu_core/cpus` + `cpu_atom/cpus` 按 `(package, core_id)` 去物理核；否则按 `cpu_capacity` 分组 big.LITTLE；Windows 暂报 unknown）、频率、缓存、主板/BIOS（Linux `/sys/class/dmi/id`，Windows `reg query HKLM\HARDWARE\DESCRIPTION\System\BIOS` 启动时一次）
 - 动态：CPU 使用率、温度（聚合 Package/NVMe/acpitz）、RAM/Swap/Disk meters、负载、uptime、网卡 IP/MAC/速率（sysinfo `Networks`；`received()/transmitted()` 是每轮增量，按 poll 间隔换算 /s）
 - OS 名称用 `/etc/os-release` PRETTY_NAME（sysinfo 的 long_os_version 顺序是反的）
+- GPU 段（`plugins/system-info/src/gpu.rs`）：Linux 优先 `nvidia-smi --query-gpu=name,driver_version,memory.total,memory.used,utilization.gpu,temperature.gpu`；否则读 `/sys/class/drm/card*/device`（vendor/device id + `lspci -D` 取型号名，AMD `gpu_busy_percent`/`mem_info_vram_*`/hwmon `temp1_input`）；Windows `Get-CimInstance Win32_VideoController`（静态、缓存）+ `nvidia-smi.exe` 动态。都没有时报 `none detected` 不报错
 - `rainbow-plugin-system-info --once` 可直接看一次输出（调试用）
+
+## 压力测试插件（stress-test）
+
+- 状态机：`stopped → running → stopped`；`stop` 幂等；`duration_s=0` 表示不限时，`poll` 里到点自动 `stop()`；进程退出（stdin 关闭）`Drop` 也会停并删临时文件
+- 工人（`load.rs`）：CPU（`cpus().len()` 个线程，20 ms 窗口按强度占空比跑浮点，强度=整体 CPU%）、内存（`min(1GiB×强度/30, 可用/4)` 循环写读，上限可用 25%）、磁盘（`<data>/cache/stress-test.bin`，`min(256MiB×强度/30, 2GiB)` 写+每 16 MiB fsync+读回，按秒计 MiB/s）、OS 延迟探针（`sleep 5ms` 漂移 + 写 `/dev/null`/`NUL` 的 syscall 往返，取窗口内最大值，µs）；共享 `Shared{stop, disk_bytes, lat_max_us}`
+- GPU（`gpu.rs`）：监控 `nvidia-smi`；加压先试 `python3`/`python` 能 `import torch; torch.cuda.is_available()` 就起子进程跑 matmul 循环（强度决定矩阵边长 1024–3024、duty cycle），否则 `gpu_burn`，都没有返回明确错误（只监控）
+- 曲线 4 张：Usage（CPU%/RAM%/GPU%）、Temperature（CPU/GPU °C）、Disk throughput（MiB/s）、OS latency（µs）；每轮 poll 采样一次进 120 点环；`start` 清空历史，`stop` 保留曲线供回看
+- 审计/确认：`stress.start` 为简单确认（CLI TUI / GUI 弹窗 / `--yes`），`stress.stop` 无需确认；参数裁剪：强度 10–100、时长 10–7200 或 0、目标只认 cpu/gpu/disk/mem 且至少一个
+- 实测（本机 i7-12700KF + RTX 4090）：CPU 30% → 整体 ~34%、OS 延迟峰值 ~4 ms；磁盘 30% → ~2.1 GB/s、停后无残留文件；GPU 30% → `python+torch.cuda` 模式，util 14%→47%、温度 43→49 °C，无残留进程；时长到自动停
 
 ## 测试与验证
 
@@ -49,7 +61,7 @@
 
 ## 打包与发布
 
-- `scripts/build-all.sh [ver]`：fmt check → test → 插件包 → linux/win 构建 → 打包 → 元数据。产物 `release/v<ver>/{linux,win,plugins}/`，`update.json`、`SHA256SUMS`；同时改写仓库 `plugins/index.json`
+- `scripts/build-all.sh [ver]`：fmt check → test → 所有插件包（`PLUGIN_SPECS`：system-info、stress-test）→ linux/win 构建 → 打包 → 元数据。产物 `release/v<ver>/{linux,win,plugins}/`，`update.json`、`SHA256SUMS`；同时改写仓库 `plugins/index.json`（插件 id/名称/描述表在 `gen-release-meta.py` 的 `plugin_meta`，新插件要在这里加一行）
 - `release/` 被 gitignore；历史版本只在 GitHub Release 页
 - `scripts/publish-release.sh <ver>`：用 `~/.git-credentials` 的 github token 通过 API 建 release 并上传 `linux/*`、`win/*`、`plugins/*`、`update.json`、`SHA256SUMS`；`TAG_PUSH=1` 时先推 main 与 tag `v<ver>`
 - 版本号唯一源：根 `Cargo.toml` 的 `version`；`plugin.toml`、deb、NSIS、文件名、update.json 都由此派生

@@ -10,6 +10,83 @@ pub struct View {
     pub title: String,
     #[serde(default)]
     pub sections: Vec<Section>,
+    /// Time-series curves (last N samples, oldest first). Optional: plugins
+    /// that predate charts simply omit it.
+    #[serde(default)]
+    pub charts: Vec<Chart>,
+}
+
+/// One line chart with one or more series sharing the same unit / x-axis.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Chart {
+    pub title: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub series: Vec<Series>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Series {
+    pub name: String,
+    /// Samples, oldest first. Renderers keep the last ~120.
+    #[serde(default)]
+    pub points: Vec<f64>,
+    /// Optional hex colour like "#32ade6"; empty = pick from the rainbow.
+    #[serde(default)]
+    pub color: String,
+}
+
+impl Series {
+    pub fn push_capped(&mut self, v: f64, cap: usize) {
+        self.points.push(v);
+        if self.points.len() > cap {
+            let drop = self.points.len() - cap;
+            self.points.drain(..drop);
+        }
+    }
+    pub fn last(&self) -> Option<f64> {
+        self.points.last().copied()
+    }
+    pub fn min_max(&self) -> Option<(f64, f64)> {
+        let mut it = self.points.iter().copied().filter(|v| v.is_finite());
+        let first = it.next()?;
+        Some(it.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v))))
+    }
+    /// Sparkline blocks for terminals (8 levels), last `width` samples.
+    pub fn sparkline(&self, width: usize) -> String {
+        let blocks = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        let pts: Vec<f64> = self
+            .points
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect();
+        if pts.is_empty() || width == 0 {
+            return String::new();
+        }
+        let start = pts.len().saturating_sub(width);
+        let pts = &pts[start..];
+        let lo = pts.iter().cloned().fold(f64::INFINITY, f64::min);
+        let hi = pts.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let span = (hi - lo).max(1e-9);
+        pts.iter()
+            .map(|v| {
+                let idx = (((v - lo) / span) * (blocks.len() - 1) as f64).round() as usize;
+                blocks[idx.min(blocks.len() - 1)]
+            })
+            .collect()
+    }
+}
+
+impl Chart {
+    /// Sparkline of the first series (see `Series::sparkline`).
+    pub fn sparkline(&self, width: usize) -> String {
+        self.series
+            .first()
+            .map(|s| s.sparkline(width))
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -95,6 +172,24 @@ impl View {
                 ));
             }
         }
+        for c in &self.charts {
+            out.push_str(&format!("\n{{{}}}", c.title));
+            if !c.unit.is_empty() {
+                out.push_str(&format!(" [{}]", c.unit));
+            }
+            out.push('\n');
+            for s in &c.series {
+                out.push_str(&format!("  {:12} ", s.name));
+                out.push_str(&c.sparkline(40));
+                if let Some((lo, hi)) = s.min_max() {
+                    out.push_str(&format!("  min {lo:.1} max {hi:.1}"));
+                }
+                if let Some(last) = s.last() {
+                    out.push_str(&format!(" last {last:.1}"));
+                }
+                out.push('\n');
+            }
+        }
         out
     }
 }
@@ -118,10 +213,51 @@ mod tests {
                     text: String::new(),
                 }],
             }],
+            charts: vec![],
         };
         let s = serde_json::to_string(&v).unwrap();
         assert_eq!(serde_json::from_str::<View>(&s).unwrap(), v);
         assert!((v.sections[0].meters[0].fraction() - 0.09375).abs() < 1e-6);
         assert!(v.plain_text().contains("1.5 / 16.0 GiB"));
+    }
+
+    #[test]
+    fn old_view_json_without_charts_still_parses() {
+        let old = r#"{"title":"System Info","sections":[{"title":"Sys","rows":[],"meters":[]}]}"#;
+        let v: View = serde_json::from_str(old).unwrap();
+        assert!(v.charts.is_empty());
+        assert_eq!(v.sections.len(), 1);
+    }
+
+    #[test]
+    fn charts_roundtrip_and_sparkline() {
+        let mut s = Series {
+            name: "CPU %".into(),
+            points: vec![],
+            color: "#32ade6".into(),
+        };
+        for i in 0..150 {
+            s.push_capped(i as f64, 120);
+        }
+        assert_eq!(s.points.len(), 120);
+        assert_eq!(s.last(), Some(149.0));
+        assert_eq!(s.min_max(), Some((30.0, 149.0)));
+        let c = Chart {
+            title: "Usage".into(),
+            unit: "%".into(),
+            series: vec![s],
+        };
+        let sp = c.sparkline(20);
+        assert_eq!(sp.chars().count(), 20);
+        let v = View {
+            title: "Stress".into(),
+            sections: vec![],
+            charts: vec![c],
+        };
+        let js = serde_json::to_string(&v).unwrap();
+        assert_eq!(serde_json::from_str::<View>(&js).unwrap(), v);
+        let text = v.plain_text();
+        assert!(text.contains("{Usage} [%]"));
+        assert!(text.contains("last 149.0"));
     }
 }

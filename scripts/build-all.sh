@@ -41,19 +41,29 @@ WIN_TARGET=x86_64-pc-windows-gnu
 OUT="release/v$VER"
 mkdir -p "$OUT/linux" "$OUT/win" "$OUT/plugins"
 
+# id|source dir|binary name — every bundled plugin
+PLUGIN_SPECS=(
+  "system-info|plugins/system-info|rainbow-plugin-system-info"
+  "stress-test|plugins/stress-test|rainbow-plugin-stress-test"
+)
+
 build_linux() {
-  echo "==> [linux] plugin package"
-  bash scripts/package-plugin.sh system-info plugins/system-info \
-    rainbow-plugin-system-info host target/bundled
+  for spec in "${PLUGIN_SPECS[@]}"; do
+    IFS='|' read -r id dir bin <<<"$spec"
+    echo "==> [linux] plugin package: $id"
+    bash scripts/package-plugin.sh "$id" "$dir" "$bin" host target/bundled
+  done
   echo "==> [linux] cargo build --release"
   cargo build --release -p rainbow-cli -p rainbow-gui
   bash scripts/package-linux.sh "$VER"
 }
 
 build_win() {
-  echo "==> [win] plugin package ($WIN_TARGET)"
-  bash scripts/package-plugin.sh system-info plugins/system-info \
-    rainbow-plugin-system-info "$WIN_TARGET" target/bundled-win
+  for spec in "${PLUGIN_SPECS[@]}"; do
+    IFS='|' read -r id dir bin <<<"$spec"
+    echo "==> [win] plugin package: $id ($WIN_TARGET)"
+    bash scripts/package-plugin.sh "$id" "$dir" "$bin" "$WIN_TARGET" target/bundled-win
+  done
   echo "==> [win] cargo build --release --target $WIN_TARGET"
   cargo build --release --target "$WIN_TARGET" -p rainbow-cli -p rainbow-gui
   bash scripts/package-win.sh "$VER"

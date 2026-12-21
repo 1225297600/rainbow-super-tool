@@ -17,6 +17,11 @@ pub enum Cmd {
     RefreshIndex,
     InstallPlugin(String),
     UninstallPlugin(String),
+    PluginAction {
+        id: String,
+        name: String,
+        arg: serde_json::Value,
+    },
     ReloadLogs,
     CheckUpdate,
     DownloadUpdate,
@@ -30,6 +35,10 @@ pub enum Msg {
     Logs(Vec<audit::Entry>),
     Installed(String),
     Uninstalled(String),
+    ActionResult {
+        name: String,
+        result: Result<serde_json::Value, String>,
+    },
     UpdateChecked(Result<update::Check, String>),
     UpdateDownloaded(Result<String, String>),
     Error(String),
@@ -53,35 +62,31 @@ struct Worker {
 }
 
 impl Worker {
+    /// Make sure `self.proc` is the process for plugin `id`.
+    fn ensure_proc(&mut self, id: &str) -> Result<(), String> {
+        let have = matches!(&self.proc, Some((cur, _)) if cur == id);
+        if have {
+            return Ok(());
+        }
+        self.proc = None;
+        let p = manager::find(id).ok_or_else(|| {
+            rainbow_core::i18n::t("plugin is not installed", "插件未安装").to_string()
+        })?;
+        let manifest = rainbow_core::PluginManifest::load(&p.dir)?;
+        let pr = PluginProc::spawn(&p.dir, &manifest)?;
+        self.proc = Some((id.to_string(), pr));
+        Ok(())
+    }
+
     fn poll(&mut self) {
         let Some(id) = self.subscribed.clone() else {
             return;
         };
         let count = manager::installed().len();
-        let need_spawn = !matches!(&self.proc, Some((cur, _)) if *cur == id);
-        if need_spawn {
-            self.proc = None;
-            match manager::find(&id) {
-                None => {
-                    let _ = self.tx.send(Msg::View(Err(rainbow_core::i18n::t(
-                        "plugin is not installed",
-                        "插件未安装",
-                    )
-                    .to_string())));
-                    self.last_poll = Some(Instant::now());
-                    return;
-                }
-                Some(p) => match rainbow_core::PluginManifest::load(&p.dir)
-                    .and_then(|m| PluginProc::spawn(&p.dir, &m).map(|pr| (m, pr)))
-                {
-                    Ok((_m, pr)) => self.proc = Some((id.clone(), pr)),
-                    Err(e) => {
-                        let _ = self.tx.send(Msg::View(Err(e)));
-                        self.last_poll = Some(Instant::now());
-                        return;
-                    }
-                },
-            }
+        if let Err(e) = self.ensure_proc(&id) {
+            let _ = self.tx.send(Msg::View(Err(e)));
+            self.last_poll = Some(Instant::now());
+            return;
         }
         if let Some((_, proc)) = &mut self.proc {
             let res = proc.poll_view(poll_params(count));
@@ -132,6 +137,33 @@ impl Worker {
                     let _ = self.tx.send(Msg::Error(e));
                 }
             },
+            Cmd::PluginAction { id, name, arg } => {
+                let audit_action = match name.as_str() {
+                    "start" => "stress.start",
+                    "stop" => "stress.stop",
+                    _ => "plugin.action",
+                };
+                let result = self.ensure_proc(&id).and_then(|_| {
+                    self.proc
+                        .as_mut()
+                        .map(|(_, p)| p.action(&name, arg))
+                        .unwrap_or_else(|| Err("plugin not running".into()))
+                });
+                match &result {
+                    Ok(v) => {
+                        let detail = serde_json::to_string(v).unwrap_or_default();
+                        audit::log("gui", audit_action, &id, "ok", &detail);
+                    }
+                    Err(e) => {
+                        audit::log("gui", audit_action, &id, "error", e);
+                    }
+                }
+                let _ = self.tx.send(Msg::ActionResult { name, result });
+                let _ = self.tx.send(Msg::Logs(audit::tail(500)));
+                if self.subscribed.is_some() {
+                    self.poll();
+                }
+            }
             Cmd::ReloadLogs => {
                 let _ = self.tx.send(Msg::Logs(audit::tail(500)));
             }

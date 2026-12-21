@@ -26,6 +26,8 @@ pub fn requirement(action: &str, target: &str) -> Requirement {
         "plugin.install" | "plugin.update" | "update.download" | "settings.save" => {
             Requirement::Simple
         }
+        // Starting a hardware stress test loads the machine: confirm first.
+        "stress.start" => Requirement::Simple,
         "plugin.uninstall" => Requirement::Typed(target.to_string()),
         "config.reset" => Requirement::Typed("RESET".into()),
         "cache.purge" => Requirement::Typed("PURGE".into()),
@@ -73,6 +75,8 @@ mod tests {
             Requirement::Typed("PURGE".into())
         );
         assert_eq!(requirement("plugin.list", ""), Requirement::None);
+        assert_eq!(requirement("stress.start", "cpu"), Requirement::Simple);
+        assert_eq!(requirement("stress.stop", "cpu"), Requirement::None);
     }
 
     #[test]

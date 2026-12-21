@@ -52,6 +52,7 @@ fn err_col() -> String {
 enum Page {
     Main,
     View(String), // plugin id
+    Stress,
     Plugins,
     Index,
     Uninstall,
@@ -65,6 +66,11 @@ enum Pending {
     PluginUninstall(String),
     UpdateDownload,
     UpdateApply,
+    StressStart {
+        targets: Vec<String>,
+        intensity: u32,
+        duration_s: u64,
+    },
 }
 
 struct ConfirmState {
@@ -93,6 +99,11 @@ struct App {
     update_result: Option<String>,
     confirm: Option<ConfirmState>,
     quit: bool,
+    // stress-test page controls
+    stress_sel: usize,
+    stress_targets: Vec<String>,
+    stress_intensity: u32,
+    stress_duration: u64,
 }
 
 impl App {
@@ -115,6 +126,10 @@ impl App {
             update_result: None,
             confirm: None,
             quit: false,
+            stress_sel: 0,
+            stress_targets: vec!["cpu".into()],
+            stress_intensity: 30,
+            stress_duration: 60,
         }
     }
 
@@ -236,7 +251,12 @@ impl App {
     }
 
     fn tick(&mut self) {
-        if let Page::View(id) = self.page.clone() {
+        let plugin_id = match self.page.clone() {
+            Page::View(id) => Some(id),
+            Page::Stress => Some("stress-test".to_string()),
+            _ => None,
+        };
+        if let Some(id) = plugin_id {
             self.ensure_proc(&id);
             let due = self
                 .last_poll
@@ -269,6 +289,7 @@ impl App {
         match self.page {
             Page::Main => self.on_main_key(code),
             Page::View(_) => self.on_view_key(code),
+            Page::Stress => self.on_stress_key(code),
             Page::Plugins => self.on_plugins_key(code),
             Page::Index => self.on_index_key(code),
             Page::Uninstall => self.on_uninstall_key(code),
@@ -285,6 +306,13 @@ impl App {
                 t(
                     "Hardware / resources / OS / network, live refresh (top-style)",
                     "硬件参数 / 实时资源 / 系统信息 / 网络信息，top 式动态刷新",
+                ),
+            ),
+            (
+                t("Stress Test", "压力测试"),
+                t(
+                    "CPU / GPU / disk / memory load with usage, temperature and OS-latency curves",
+                    "CPU / GPU / 磁盘 / 内存加压测试，显示使用率、温度、OS 延迟曲线",
                 ),
             ),
             (
@@ -329,21 +357,30 @@ impl App {
                     self.poll_now();
                 }
                 1 => {
+                    self.page = Page::Stress;
+                    self.scroll = 0;
+                    self.paused = false;
+                    self.view = None;
+                    self.last_poll = None;
+                    self.ensure_proc("stress-test");
+                    self.poll_now();
+                }
+                2 => {
                     self.page = Page::Plugins;
                     self.sel = 0;
                     self.scroll = 0;
                 }
-                2 => {
+                3 => {
                     self.page = Page::Update;
                     self.sel = 0;
                     self.update_result = None;
                 }
-                3 => {
+                4 => {
                     self.page = Page::Logs;
                     self.scroll = 0;
                     self.refresh_logs();
                 }
-                4 => {
+                5 => {
                     self.page = Page::About;
                     self.scroll = 0;
                 }
@@ -379,6 +416,136 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn on_stress_key(&mut self, code: KeyCode) {
+        const ROWS: usize = 9;
+        match code {
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q') => self.back(),
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.stress_sel = (self.stress_sel + ROWS - 1) % ROWS;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.stress_sel = (self.stress_sel + 1) % ROWS;
+            }
+            KeyCode::Left | KeyCode::Right => {
+                let right = code == KeyCode::Right;
+                match self.stress_sel {
+                    4 => {
+                        self.stress_intensity = if right {
+                            (self.stress_intensity + 10).min(100)
+                        } else {
+                            self.stress_intensity.saturating_sub(10).max(10)
+                        };
+                    }
+                    5 => {
+                        const STEPS: [u64; 6] = [30, 60, 120, 300, 600, 0];
+                        let idx = STEPS
+                            .iter()
+                            .position(|&x| x == self.stress_duration)
+                            .unwrap_or(1);
+                        let ni = if right {
+                            (idx + 1).min(STEPS.len() - 1)
+                        } else {
+                            idx.saturating_sub(1)
+                        };
+                        self.stress_duration = STEPS[ni];
+                    }
+                    _ => {}
+                }
+            }
+            KeyCode::Char(' ') if self.stress_sel < 4 => {
+                let id = ["cpu", "gpu", "disk", "mem"][self.stress_sel];
+                if let Some(pos) = self.stress_targets.iter().position(|x| x == id) {
+                    self.stress_targets.remove(pos);
+                } else {
+                    self.stress_targets.push(id.to_string());
+                    self.stress_targets.sort_by_key(|x| match x.as_str() {
+                        "cpu" => 0,
+                        "gpu" => 1,
+                        "disk" => 2,
+                        _ => 3,
+                    });
+                }
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => match self.stress_sel {
+                6 => {
+                    if self.stress_targets.is_empty() {
+                        self.set_status(
+                            t(
+                                "pick at least one target first (Space toggles)",
+                                "请先至少勾选一个测试项（空格切换）",
+                            )
+                            .to_string(),
+                            true,
+                        );
+                        return;
+                    }
+                    let req = confirm::requirement("stress.start", "");
+                    let dur = if self.stress_duration == 0 {
+                        t("unlimited", "不限").to_string()
+                    } else {
+                        format!("{}s", self.stress_duration)
+                    };
+                    self.confirm = Some(ConfirmState {
+                        action: "stress.start",
+                        target: "stress-test".into(),
+                        req,
+                        input: String::new(),
+                        prompt: format!(
+                            "{}: {} · {}% · {}",
+                            t("Start stress test", "启动压力测试"),
+                            self.stress_targets.join("+"),
+                            self.stress_intensity,
+                            dur
+                        ),
+                        pending: Pending::StressStart {
+                            targets: self.stress_targets.clone(),
+                            intensity: self.stress_intensity,
+                            duration_s: self.stress_duration,
+                        },
+                    });
+                }
+                7 => {
+                    self.stress_send("stop", json!({}), "stress.stop");
+                }
+                8 => self.back(),
+                _ => {}
+            },
+            KeyCode::Char('p') => {
+                self.paused = !self.paused;
+            }
+            KeyCode::Char('r') => {
+                self.last_poll = None;
+                self.poll_now();
+            }
+            _ => {}
+        }
+    }
+
+    fn stress_send(&mut self, name: &str, arg: serde_json::Value, audit_action: &str) {
+        self.ensure_proc("stress-test");
+        let res = match &mut self.plugin_proc {
+            Some((_, Some(proc))) => proc.action(name, arg),
+            _ => Err(t(
+                "stress-test plugin is not installed",
+                "stress-test 插件未安装",
+            )
+            .to_string()),
+        };
+        match res {
+            Ok(v) => {
+                let detail = serde_json::to_string(&v).unwrap_or_default();
+                audit::log(Self::actor(), audit_action, "stress-test", "ok", &detail);
+                self.set_status(format!("{audit_action}: {detail}"), false);
+            }
+            Err(e) => {
+                audit::log(Self::actor(), audit_action, "stress-test", "error", &e);
+                self.set_status(e, true);
+            }
+        }
+        self.last_poll = None;
+        self.poll_now();
     }
 
     fn plugins_items(&self) -> Vec<String> {
@@ -749,6 +916,17 @@ impl App {
                     ),
                 }
             }
+            Pending::StressStart {
+                targets,
+                intensity,
+                duration_s,
+            } => {
+                self.stress_send(
+                    "start",
+                    json!({"targets": targets, "intensity": intensity, "duration_s": duration_s}),
+                    "stress.start",
+                );
+            }
         }
     }
 
@@ -763,6 +941,7 @@ impl App {
             match self.page {
                 Page::Main => t("Main Menu", "主菜单"),
                 Page::View(_) => t("System Info (live)", "系统信息（实时刷新）"),
+                Page::Stress => t("Stress Test (live)", "压力测试（实时）"),
                 Page::Plugins => t("Plugins", "插件管理"),
                 Page::Index => t("Install plugin from index", "从索引安装插件"),
                 Page::Uninstall => t("Uninstall a plugin", "卸载插件"),
@@ -779,6 +958,7 @@ impl App {
         match self.page {
             Page::Main => self.render_main(&mut rows, w, body_h),
             Page::View(_) => self.render_view(&mut rows, w, body_h),
+            Page::Stress => self.render_stress(&mut rows, w, body_h),
             Page::Plugins => self.render_plugins(&mut rows, w, body_h),
             Page::Index => self.render_index(&mut rows, w, body_h),
             Page::Uninstall => self.render_uninstall(&mut rows, w, body_h),
@@ -853,6 +1033,14 @@ impl App {
                     t("Esc", "Esc"),
                     t("Back", "返回")
                 ),
+                Page::Stress => format!(
+                    "↑↓ {}   Space {}   ←→ {}   Enter {}   Esc {}",
+                    t("Move", "选择"),
+                    t("Toggle target", "勾选测试项"),
+                    t("Adjust", "调整"),
+                    t("Start/Stop", "开始/停止"),
+                    t("Back", "返回")
+                ),
                 _ => format!(
                     "↑↓ {}   {} {}   {} {}   {} {}",
                     t("Move", "选择"),
@@ -876,6 +1064,11 @@ impl App {
         // menu list: (label, value on the right of the label)
         let values = [
             self.sysinfo_summary(),
+            if manager::find("stress-test").is_some() {
+                format!("{}% · {}s", self.stress_intensity, self.stress_duration)
+            } else {
+                t("not installed", "未安装").to_string()
+            },
             format!(
                 "{} {}",
                 manager::installed().len(),
@@ -919,6 +1112,69 @@ impl App {
         match manager::find("system-info") {
             Some(p) => format!("v{} {}", p.manifest.version, t("installed", "已安装")),
             None => t("not installed", "未安装").to_string(),
+        }
+    }
+
+    fn render_stress(&self, rows: &mut Vec<String>, w: usize, h: usize) {
+        let targets: [(&str, &str); 4] = [
+            ("cpu", "CPU"),
+            ("gpu", "GPU"),
+            ("disk", t("Disk", "磁盘")),
+            ("mem", t("Memory", "内存")),
+        ];
+        let mut push = |i: usize, line: String| {
+            if i == self.stress_sel {
+                rows.push(format!("{REV} {BOLD}❯ {line}{RESET}"));
+            } else {
+                rows.push(format!("   {line}"));
+            }
+        };
+        for (i, (id, label)) in targets.iter().enumerate() {
+            let mark = if self.stress_targets.iter().any(|x| x == id) {
+                format!("{}[x]{}", ok_col(), RESET)
+            } else {
+                "[ ]".to_string()
+            };
+            push(i, format!("{mark} {label}"));
+        }
+        push(
+            4,
+            format!(
+                "{:<12} {BOLD}◀{RESET} {:>3}% {BOLD}▶{RESET}",
+                t("Intensity", "强度"),
+                self.stress_intensity
+            ),
+        );
+        let dur = if self.stress_duration == 0 {
+            t("unlimited", "不限").to_string()
+        } else {
+            format!("{}s", self.stress_duration)
+        };
+        push(
+            5,
+            format!(
+                "{:<12} {BOLD}◀{RESET} {:>8} {BOLD}▶{RESET}",
+                t("Duration", "时长"),
+                dur
+            ),
+        );
+        push(6, format!("[ {} ]", t("Start", "开始")));
+        push(7, format!("[ {} ]", t("Stop", "停止")));
+        push(8, format!("[ {} ]", t("Back", "返回")));
+        rows.push(String::new());
+        let budget = (h + 2).saturating_sub(rows.len());
+        if let Some(err) = &self.view_error {
+            rows.push(format!("{}{}{RESET}", err_col(), err));
+            return;
+        }
+        let Some(view) = &self.view else {
+            rows.push(format!("{DIM}{}{RESET}", t("polling plugin…", "正在采集…")));
+            return;
+        };
+        let lines = render_view_lines(view, w, self.paused);
+        let start = self.scroll.min(lines.len().saturating_sub(1));
+        for l in lines.iter().skip(start).take(budget) {
+            rows.push(l.clone());
         }
     }
 
@@ -1237,6 +1493,36 @@ fn render_view_lines(view: &View, w: usize, dim: bool) -> Vec<String> {
                 m.default_text(),
                 w = label_w
             ));
+        }
+    }
+    // ---- charts (sparklines) ----
+    for c in &view.charts {
+        lines.push(String::new());
+        let unit = if c.unit.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", c.unit)
+        };
+        lines.push(format!("{BOLD}{}▌ {}{unit}{RESET}", accent(), c.title));
+        let spark_w = w.saturating_sub(52).clamp(16, 60);
+        for s in &c.series {
+            let col = if s.color.len() == 7 && s.color.starts_with('#') {
+                let r = u8::from_str_radix(&s.color[1..3], 16).unwrap_or(0x32);
+                let g = u8::from_str_radix(&s.color[3..5], 16).unwrap_or(0xad);
+                let b = u8::from_str_radix(&s.color[5..7], 16).unwrap_or(0xe6);
+                rgb(r, g, b)
+            } else {
+                accent()
+            };
+            let mut line = format!("  {col}{:<10}{RESET} ", s.name);
+            line.push_str(&format!("{col}{}{RESET}", s.sparkline(spark_w)));
+            if let Some(v) = s.last() {
+                line.push_str(&format!("  {DIM}last {v:.1}{RESET}"));
+            }
+            if let Some((lo, hi)) = s.min_max() {
+                line.push_str(&format!("  {DIM}min {lo:.1} max {hi:.1}{RESET}"));
+            }
+            lines.push(line);
         }
     }
     if dim {

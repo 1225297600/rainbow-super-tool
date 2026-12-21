@@ -47,8 +47,9 @@ v = sys.argv[1]
 print(f"""## Rainbow Super Tool v{v}
 
 - GUI (egui) + CLI `rbt` (menuconfig-style TUI), Linux .deb / tar.gz and Windows NSIS installer / portable zip
-- Plugin host (external processes, stdio JSON-RPC); default plugin: System Info (hardware / resources / OS / network, live refresh)
-- Operation log, typed confirmation for destructive operations, Update page + `rbt update` commands
+- Plugin host (external processes, stdio JSON-RPC); default plugins: System Info (hardware / resources / GPU / OS / network, live refresh) and Stress Test (CPU / GPU / disk / memory load, intensity + duration, live usage / temperature / disk throughput / OS latency curves)
+- GPU info in System Info (nvidia-smi / sysfs / WMI); `rbt plugin action` for scripting plugin actions
+- Operation log, typed confirmation for destructive operations (start stress test = simple confirm), Update page + `rbt update` commands
 
 ### Install
 - Linux: `sudo apt install ./rainbow-super-tool_{v}_amd64.deb` (CLI: `rbt`, GUI: `rainbow-super-tool`)

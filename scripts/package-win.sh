@@ -13,11 +13,13 @@ cd "$ROOT"
 
 TARGET=x86_64-pc-windows-gnu
 OUT="$ROOT/release/v$VER"
-PLUG_SRC="$ROOT/target/bundled-win/system-info-$TARGET.rbtp"
 BIN_CLI="$ROOT/target/$TARGET/release/rbt.exe"
 BIN_GUI="$ROOT/target/$TARGET/release/rainbow-super-tool.exe"
-test -f "$PLUG_SRC" || { echo "missing plugin package: $PLUG_SRC" >&2; exit 1; }
+PLUGIN_IDS=(system-info stress-test)
 test -f "$BIN_CLI" && test -f "$BIN_GUI" || { echo "missing Windows binaries (cargo build --target $TARGET --release)" >&2; exit 1; }
+for id in "${PLUGIN_IDS[@]}"; do
+  test -f "$ROOT/target/bundled-win/$id-$TARGET.rbtp" || { echo "missing plugin package: $id" >&2; exit 1; }
+done
 command -v makensis >/dev/null || { echo "makensis (NSIS) not installed" >&2; exit 1; }
 
 STAGE="$ROOT/target/package/win/rainbow-super-tool-$VER-win-x64"
@@ -26,10 +28,12 @@ mkdir -p "$STAGE/plugins" "$OUT/win" "$OUT/plugins"
 
 cp "$BIN_CLI" "$STAGE/rbt.exe"
 cp "$BIN_GUI" "$STAGE/rainbow-super-tool.exe"
-cp "$PLUG_SRC" "$STAGE/plugins/system-info.rbtp"
+for id in "${PLUGIN_IDS[@]}"; do
+  cp "$ROOT/target/bundled-win/$id-$TARGET.rbtp" "$STAGE/plugins/$id.rbtp"
+  cp "$ROOT/target/bundled-win/$id-$TARGET.rbtp" "$OUT/plugins/$id-$VER-windows-x64.rbtp"
+done
 cp README.md "$STAGE/README.md"
 cp LICENSE "$STAGE/LICENSE"
-cp "$PLUG_SRC" "$OUT/plugins/system-info-$VER-windows-x64.rbtp"
 
 # ---- portable zip ----
 ZIP="$OUT/win/rainbow-super-tool-$VER-win-x64.zip"
