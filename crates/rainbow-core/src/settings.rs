@@ -16,6 +16,8 @@ pub struct Settings {
     pub refresh_ms: u64,
     pub index_url: String,
     pub update_url: String,
+    /// Optional HTTP(S) proxy, e.g. "http://127.0.0.1:7897". Empty = use env.
+    pub proxy: String,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
             refresh_ms: 1000,
             index_url: DEFAULT_INDEX_URL.to_string(),
             update_url: DEFAULT_UPDATE_URL.to_string(),
+            proxy: String::new(),
         }
     }
 }
@@ -37,6 +40,17 @@ impl Settings {
     }
     pub fn update_url(&self) -> String {
         env_override("RBST_UPDATE_URL").unwrap_or_else(|| self.update_url.clone())
+    }
+
+    /// If `settings.proxy` is set and no proxy env var is present, export
+    /// `RBST_PROXY` so `net::get_bytes` picks it up (GUI launched from a
+    /// desktop menu has no shell env).
+    pub fn apply_proxy_env(&self) {
+        let p = self.proxy.trim();
+        if p.is_empty() || crate::net::proxy_from_env().is_some() {
+            return;
+        }
+        std::env::set_var("RBST_PROXY", p);
     }
 }
 

@@ -66,6 +66,7 @@ fn print_help() {
 
 fn main() {
     i18n::apply_env();
+    settings::load().apply_proxy_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = run(&args);
     std::process::exit(code);

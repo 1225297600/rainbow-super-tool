@@ -3,20 +3,20 @@
     {
       "id": "system-info",
       "name": "System Info",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Hardware, resources, OS and network information with live refresh",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.1.0/system-info-0.1.0-linux-x64.rbtp",
-      "sha256": "85db7e7b5575d70214af4f1f398eaea329c85ace05fd345519a7f3f4fccfe799",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.1.1/system-info-0.1.1-linux-x64.rbtp",
+      "sha256": "a46897066b25fe5f8d03cfe99e03bd80ddbcaccfae96961aeee157c67720befb",
       "protocol": 1,
       "platform": "linux-x64"
     },
     {
       "id": "system-info",
       "name": "System Info",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Hardware, resources, OS and network information with live refresh",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.1.0/system-info-0.1.0-windows-x64.rbtp",
-      "sha256": "e202b7c55fddcf5c66fc7a1a6b4b123a8cea0b8acc8344d17dfc37694ac0ebe1",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.1.1/system-info-0.1.1-windows-x64.rbtp",
+      "sha256": "8ee6ed8b99d21a50a560a16a6cc55e963f26b4b4ee48ea34b2bd06f119f0c9f0",
       "protocol": 1,
       "platform": "windows-x64"
     }

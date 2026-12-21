@@ -20,7 +20,8 @@
 - `data_dir()`：`RBST_DATA_DIR` > Windows `%APPDATA%\rainbow-super-tool` > `$XDG_DATA_HOME/rainbow-super-tool` > `~/.local/share/rainbow-super-tool`
 - 插件目录 `<data>/plugins/<id>/{plugin.toml,bin/<exe>}`；`state.json` 记录 `seeded`/`removed`
 - 内置插件包查找顺序（`paths::bundled_dirs`）：`RBST_BUNDLED_DIR` > exe 同目录 `plugins/` > `../lib/rainbow-super-tool/plugins` > `../share/rainbow-super-tool/plugins` > debug 构建加 `target/bundled`
-- 默认更新源 `.../releases/latest/download/update.json`、插件索引 `.../releases/latest/download/plugins-index.json`（仓库 `plugins/index.json` 是副本，由 `gen-release-meta.py` 同时写），分别可用 `RBST_UPDATE_URL` / `RBST_INDEX_URL` 覆盖；ureq 会读 `HTTPS_PROXY`/`ALL_PROXY` 环境变量
+- 默认更新源 `.../releases/latest/download/update.json`、插件索引 `.../releases/latest/download/plugins-index.json`（仓库 `plugins/index.json` 是副本，由 `gen-release-meta.py` 同时写），分别可用 `RBST_UPDATE_URL` / `RBST_INDEX_URL` 覆盖
+- **代理**：ureq 2 的 `try_proxy_from_env` 在未开 `proxy-from-env` feature 时默认关闭 → `net::get_bytes` 自己按 `RBST_PROXY` > `HTTPS_PROXY` > `ALL_PROXY` > `HTTP_PROXY` 选代理并 `AgentBuilder::proxy(Proxy::new)` 显式传入；`settings.toml` 的 `proxy` 字段在 CLI/GUI 启动时由 `Settings::apply_proxy_env()` 写入 `RBST_PROXY`。0.1.0 曾因此直连 GitHub 超时（Linux 读超时报 `Resource temporarily unavailable (os error 11)`），0.1.1 修复：连接 10s / 读 30s / 写 10s，瞬时错误重试一次，错误信息带代理提示
 - GUI 启动页可用 `RBST_PAGE=sysinfo|plugins|update|logs|about` 预设（截图/排障用）；字体覆盖 `RBST_FONT`
 
 ## 插件协议要点

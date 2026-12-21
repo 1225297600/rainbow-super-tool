@@ -15,12 +15,12 @@ CLI 可独立安装、独立运行，不依赖 GUI。
 
 GitHub Release 页：<https://github.com/1225297600/rainbow-super-tool/releases>
 
-- **Linux（.deb）**：`sudo apt install ./rainbow-super-tool_0.1.0_amd64.deb`
+- **Linux（.deb）**：`sudo apt install ./rainbow-super-tool_0.1.1_amd64.deb`
   - 安装后：`rbt`（命令行）、`rainbow-super-tool`（GUI，应用菜单里也有）
-  - 只想要 CLI：解压 `rainbow-super-tool-0.1.0-linux-x64.tar.gz`，把 `rbt` 拷到 `PATH`，`plugins/system-info.rbtp` 放在 `rbt` 同目录的 `plugins/` 下（或 `/usr/lib/rainbow-super-tool/plugins/`）
-- **Windows（安装包）**：运行 `rainbow-super-tool-0.1.0-win-x64-setup.exe`（NSIS，需管理员安装到 Program Files）
+  - 只想要 CLI：解压 `rainbow-super-tool-0.1.1-linux-x64.tar.gz`，把 `rbt` 拷到 `PATH`，`plugins/system-info.rbtp` 放在 `rbt` 同目录的 `plugins/` 下（或 `/usr/lib/rainbow-super-tool/plugins/`）
+- **Windows（安装包）**：运行 `rainbow-super-tool-0.1.1-win-x64-setup.exe`（NSIS，需管理员安装到 Program Files）
   - 安装完成页显示字符画 logo、版本与作者；开始菜单有 GUI 与 `rbt (CLI)` 快捷方式
-  - 便携版：`rainbow-super-tool-0.1.0-win-x64.zip`
+  - 便携版：`rainbow-super-tool-0.1.1-win-x64.zip`
   - GNU 产物未签名，首次运行 SmartScreen 会提示「未知发布者」
 
 首次启动会把随包的默认插件 `system-info.rbtp` 解到数据目录并记审计日志；之后可以卸载它，不会自动重装（可再从插件索引装回）。
@@ -66,7 +66,7 @@ plugins/<id>/bin/<exe>
 ```toml
 id = "system-info"
 name = "System Info"
-version = "0.1.0"
+version = "0.1.1"
 description = "..."
 protocol = 1                     # 必须等于宿主的 protocol（1），否则拒绝加载
 exec = "bin/rainbow-plugin-system-info"   # Windows 自动补 .exe
@@ -78,7 +78,7 @@ default = true                   # 随安装包附带的默认插件
 
 ```
 -> {"id":1,"method":"describe","params":{}}
--> {"id":2,"method":"poll","params":{"lang":"en","toolbox_version":"0.1.0","data_dir":"...","installed_plugins":1}}
+-> {"id":2,"method":"poll","params":{"lang":"en","toolbox_version":"0.1.1","data_dir":"...","installed_plugins":1}}
 -> {"id":3,"method":"action","params":{"name":"...","arg":{}}}   # 预留
 -> {"id":4,"method":"shutdown","params":{}}
 <- {"id":2,"ok":true,"result":{ "title":"System Info", "sections":[{"title":"Hardware","rows":[{"label":"Architecture","value":"x86_64","note":""}],"meters":[]}] }}
@@ -91,8 +91,8 @@ default = true                   # 随安装包附带的默认插件
 索引 `plugins-index.json`（发布在 Release 资产上，默认地址 `.../releases/latest/download/plugins-index.json`）按平台区分：
 
 ```json
-{"plugins":[{"id":"system-info","name":"System Info","version":"0.1.0","description":"...",
-  "url":"https://github.com/1225297600/rainbow-super-tool/releases/download/v0.1.0/system-info-0.1.0-linux-x64.rbtp",
+{"plugins":[{"id":"system-info","name":"System Info","version":"0.1.1","description":"...",
+  "url":"https://github.com/1225297600/rainbow-super-tool/releases/download/v0.1.1/system-info-0.1.1-linux-x64.rbtp",
   "sha256":"...","protocol":1,"platform":"linux-x64"}]}
 ```
 
@@ -117,6 +117,17 @@ default = true                   # 随安装包附带的默认插件
 - `update.json` 列出版本、说明、各平台安装包 URL 与 sha256
 - `rbt update check` / GUI 更新页检查；`download` 下载到 `<数据目录>/cache/downloads/` 并校验 sha256；`apply` 是预留接口（自替换未做，只提示手动运行安装包）
 
+## 网络与代理
+
+程序访问 GitHub 的更新源 / 插件索引 / 插件包时，按以下顺序找代理：`RBST_PROXY` > `HTTPS_PROXY` > `https_proxy` > `ALL_PROXY` > `HTTP_PROXY`；也可以在 `<数据目录>/settings.toml` 里写一行（桌面菜单启动的 GUI 没有 shell 环境变量，用这个）：
+
+```toml
+proxy = "http://127.0.0.1:7897"
+```
+
+连不上时（Linux 下读超时会显示 `Resource temporarily unavailable (os error 11)`）会重试一次并打印带提示的错误：
+`network timeout/unreachable ... hint: ... set a proxy ... Endpoints can be overridden with RBST_INDEX_URL / RBST_UPDATE_URL`。
+
 ## 构建与打包
 
 ```bash
@@ -125,11 +136,11 @@ cargo run -p rainbow-gui                                # 开发运行 GUI
 RBST_BUNDLED_DIR=$PWD/target/bundled cargo run -p rainbow-cli -- sysinfo
 
 # 一键打包（Linux + Windows 交叉编译，产物落 release/v<ver>/）
-bash scripts/build-all.sh 0.1.0
-bash scripts/build-all.sh --only linux 0.1.0
+bash scripts/build-all.sh 0.1.1
+bash scripts/build-all.sh --only linux 0.1.1
 
 # 上传到 GitHub Release 页（读取 ~/.git-credentials，创建 tag/release 并上传资产）
-TAG_PUSH=1 bash scripts/publish-release.sh 0.1.0
+TAG_PUSH=1 bash scripts/publish-release.sh 0.1.1
 ```
 
 要求：Linux 主机 + rust（含 `x86_64-pc-windows-gnu` 目标）+ `mingw-w64` + `nsis`（makensis）+ `dpkg-deb`。

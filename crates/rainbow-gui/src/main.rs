@@ -8,6 +8,7 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     rainbow_core::i18n::apply_env();
+    rainbow_core::settings::load().apply_proxy_env();
     // First run: seed the default (bundled) plugins into the data dir.
     rainbow_core::plugin::manager::ensure_bundled("gui");
 
