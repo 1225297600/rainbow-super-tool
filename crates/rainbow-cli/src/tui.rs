@@ -604,11 +604,7 @@ impl App {
 
     fn index_entries(&self) -> Vec<IndexEntry> {
         match &self.index {
-            Some(Ok(v)) => v
-                .iter()
-                .filter(|e| e.matches_this_platform())
-                .cloned()
-                .collect(),
+            Some(Ok(v)) => pindex::platform_entries(v),
             _ => Vec::new(),
         }
     }
@@ -1271,7 +1267,8 @@ impl App {
                     t("Press R to retry, Esc to go back", "按 R 重试，Esc 返回")
                 ));
             }
-            Some(Ok(entries)) => {
+            Some(Ok(_)) => {
+                let entries = self.index_entries();
                 if entries.is_empty() {
                     rows.push(t("(index is empty)", "（索引为空）").to_string());
                 }

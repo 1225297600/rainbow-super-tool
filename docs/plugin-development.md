@@ -20,7 +20,7 @@ Rainbow Super Tool 的功能全部以插件形式提供。本指南面向想写�
 ```toml
 id = "stress-test"
 name = "Stress Test"
-version = "0.3.0"
+version = "0.3.1"
 description = "CPU / GPU / disk / memory stress with live usage, temperature and OS latency curves"
 protocol = 1                      # 必须等于宿主的 protocol（目前为 1）
 exec = "bin/rainbow-plugin-stress-test"   # Windows 自动补 .exe
@@ -36,7 +36,7 @@ default = true                    # 随安装包附带的默认插件
 
 ```
 -> {"id":1,"method":"describe","params":{}}
--> {"id":2,"method":"poll","params":{"lang":"en","toolbox_version":"0.3.0","data_dir":"...","installed_plugins":2}}
+-> {"id":2,"method":"poll","params":{"lang":"en","toolbox_version":"0.3.1","data_dir":"...","installed_plugins":2}}
 -> {"id":3,"method":"action","params":{"name":"start","arg":{...}}}
 -> {"id":4,"method":"shutdown","params":{}}
 
@@ -114,7 +114,7 @@ serde_json = "1"
 ```toml
 id = "hello"
 name = "Hello"
-version = "0.3.0"
+version = "0.3.1"
 description = "Minimal example plugin"
 protocol = 1
 exec = "bin/rainbow-plugin-hello"

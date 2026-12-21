@@ -37,7 +37,7 @@
 - 拆分安装包：`package-linux.sh` 出 `rainbow-super-tool_<v>_amd64.deb` + `rbt_<v>_amd64.deb`（CLI deb 只依赖 libc6/libgcc-s1）和两个 tar.gz；`package-win.sh` 出 GUI zip + setup.exe 与 `rbt-<v>-win-x64.zip`（NSIS 不再带 rbt.exe/快捷方式）；每个包各自带 plugins + docs；`gen-release-meta.py` 的 update.json 里 GUI 资产 platform=`linux-x64`/`windows-x64`，CLI 资产=`linux-x64-cli`/`windows-x64-cli`（update check 取精确匹配，不会选到 CLI 包）；`[profile.release]` 加 `codegen-units = 1`、`panic = "abort"` 压 CLI 体积
 - 卸载插件后：GUI 弹「需要重启」模态窗（`Msg::Uninstalled` 刷新已安装列表、若正在看该插件则退回插件页并清空订阅），CLI TUI 状态行与 `rbt plugin uninstall` 输出都带「请重启程序使卸载生效」
 - 插件进程按 `(plugin_id)` 常驻，宿主每次 poll 复用；`PluginProc::spawn` 校验 `protocol == 1`
-- 插件索引条目带 `platform`（`linux-x64`/`windows-x64`/`any`），安装时优先匹配本平台
+- 插件索引条目带 `platform`（`linux-x64`/`windows-x64`/`any`），安装时优先匹配本平台；**所有页面渲染与选择必须用同一份 `plugin::index::platform_entries(&entries)`（按本平台过滤并按 id 去重，精确平台优先于 any）**——0.3.0 的 CLI TUI Index 页渲染了全平台 4 行而选择逻辑只索引过滤后的 2 行，导致光标错位、system-info 选不中；0.3.1 修复并加单测
 - 插件包 `.rbtp` 是 zip：根 `plugin.toml` + `bin/<exe>`；解包用 `enclosed_name()` 拒路径穿越，`bin/` 下强制 0755
 - 新增插件：在 `plugins/<id>/` 建 crate（依赖 `rainbow-core` 用 `plugin::sdk::{serve, Handler}`），写 `plugin.toml`，`scripts/build-all.sh` 或 `scripts/package-plugin.sh <id> <crate-dir> <bin-name> <host|x86_64-pc-windows-gnu> <out-dir>` 出包
 

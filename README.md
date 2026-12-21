@@ -34,16 +34,16 @@ GitHub Release 页：<https://github.com/1225297600/rainbow-super-tool/releases>
 
 ### Linux
 
-- **图形界面（.deb）**：`sudo apt install ./rainbow-super-tool_0.3.0_amd64.deb`
-- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.0-linux-x64.tar.gz` 运行其中的 `rainbow-super-tool`
-- **命令行（.deb）**：`sudo apt install ./rbt_0.3.0_amd64.deb`（只装 `rbt`，体积很小）
-- **命令行（便携）**：解压 `rbt-0.3.0-linux-x64.tar.gz`，把 `rbt` 放进 `PATH`（同目录 `plugins/` 跟着放）
+- **图形界面（.deb）**：`sudo apt install ./rainbow-super-tool_0.3.1_amd64.deb`
+- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.1-linux-x64.tar.gz` 运行其中的 `rainbow-super-tool`
+- **命令行（.deb）**：`sudo apt install ./rbt_0.3.1_amd64.deb`（只装 `rbt`，体积很小）
+- **命令行（便携）**：解压 `rbt-0.3.1-linux-x64.tar.gz`，把 `rbt` 放进 `PATH`（同目录 `plugins/` 跟着放）
 
 ### Windows
 
-- **图形界面（安装包）**：运行 `rainbow-super-tool-0.3.0-win-x64-setup.exe`（NSIS，需管理员权限，装到 Program Files；开始菜单有快捷方式；安装完成页显示字符画 logo、版本与作者）
-- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.0-win-x64.zip` 直接运行
-- **命令行（便携）**：解压 `rbt-0.3.0-win-x64.zip`，运行 `rbt.exe`（可放进任意目录并加入 `PATH`）
+- **图形界面（安装包）**：运行 `rainbow-super-tool-0.3.1-win-x64-setup.exe`（NSIS，需管理员权限，装到 Program Files；开始菜单有快捷方式；安装完成页显示字符画 logo、版本与作者）
+- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.1-win-x64.zip` 直接运行
+- **命令行（便携）**：解压 `rbt-0.3.1-win-x64.zip`，运行 `rbt.exe`（可放进任意目录并加入 `PATH`）
 - 安装包未做代码签名，首次运行 SmartScreen 可能提示「未知发布者」
 
 首次启动会把随包的默认插件（系统信息、压力测试）解到数据目录并记入操作日志；卸载后不会自动装回，可以在插件页重新安装。

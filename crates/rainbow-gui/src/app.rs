@@ -8,7 +8,7 @@ use rainbow_core::audit;
 use rainbow_core::branding;
 use rainbow_core::confirm::{self, Requirement};
 use rainbow_core::i18n::{self, t};
-use rainbow_core::plugin::{manager, IndexEntry};
+use rainbow_core::plugin::{index as pindex, manager, IndexEntry};
 use rainbow_core::settings;
 use rainbow_core::update;
 use rainbow_core::version as ver;
@@ -660,8 +660,8 @@ impl App {
                 ui.colored_label(Color32::from_rgb(0xff, 0x45, 0x3a), e);
             }
             Some(Ok(entries)) => {
-                let entries: Vec<IndexEntry> = entries.clone();
-                for e in entries.iter().filter(|e| e.matches_this_platform()) {
+                let entries: Vec<IndexEntry> = pindex::platform_entries(entries);
+                for e in entries.iter() {
                     let is_installed = installed.iter().any(|p| p.manifest.id == e.id);
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.horizontal(|ui| {

@@ -38,6 +38,26 @@ impl IndexEntry {
     }
 }
 
+/// Entries usable on this platform, one per plugin id: an exact-platform
+/// package wins over an `any` / empty-platform one, and other platforms'
+/// packages are dropped. Every UI/CLI page must render the same list that
+/// selection logic indexes into (they used to diverge: TUI rendered all
+/// platforms but only selectable on the filtered subset).
+pub fn platform_entries(entries: &[IndexEntry]) -> Vec<IndexEntry> {
+    let tag = crate::util::platform_tag();
+    let mut out: Vec<IndexEntry> = Vec::new();
+    for e in entries.iter().filter(|e| e.matches_this_platform()) {
+        if let Some(pos) = out.iter().position(|x| x.id == e.id) {
+            if out[pos].platform != tag && e.platform == tag {
+                out[pos] = e.clone();
+            }
+        } else {
+            out.push(e.clone());
+        }
+    }
+    out
+}
+
 pub fn fetch(settings: &Settings) -> Result<PluginIndex, String> {
     let url = settings.index_url();
     crate::net::get_json::<PluginIndex>(&url)
@@ -59,4 +79,43 @@ pub fn install_from_index(
         .ok_or_else(|| format!("plugin '{id}' not found in the index"))?;
     let bytes = crate::net::get_bytes(&entry.url)?;
     manager::install_archive(&bytes, Some(&entry.sha256), actor)
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    fn entry(id: &str, platform: &str) -> IndexEntry {
+        IndexEntry {
+            id: id.into(),
+            name: id.into(),
+            version: "1.0.0".into(),
+            description: String::new(),
+            url: format!("https://example.invalid/{id}-{platform}.rbtp"),
+            sha256: String::new(),
+            protocol: 1,
+            platform: platform.into(),
+        }
+    }
+
+    #[test]
+    fn platform_entries_filters_and_dedupes_preferring_exact_platform() {
+        let tag = crate::util::platform_tag();
+        let other = if tag == "linux-x64" {
+            "windows-x64"
+        } else {
+            "linux-x64"
+        };
+        let all = vec![
+            entry("a", other),
+            entry("a", tag),
+            entry("b", other),
+            entry("a", "any"),
+            entry("b", tag),
+        ];
+        let got = platform_entries(&all);
+        let ids: Vec<&str> = got.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b"]);
+        assert!(got.iter().all(|e| e.platform == tag));
+    }
 }

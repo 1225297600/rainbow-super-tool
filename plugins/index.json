@@ -3,40 +3,40 @@
     {
       "id": "stress-test",
       "name": "Stress Test",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "description": "CPU / GPU / disk / memory stress with live usage, temperature and OS latency curves",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.3.0/stress-test-0.3.0-linux-x64.rbtp",
-      "sha256": "4155683b177e7308ac379a5545eec533f3a93169a6dccf18900482dfc7c1e08d",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.3.1/stress-test-0.3.1-linux-x64.rbtp",
+      "sha256": "17c325bb5bf1d73545939db94beb3299b3bcc343710147d06ce57ba3a77378d8",
       "protocol": 1,
       "platform": "linux-x64"
     },
     {
       "id": "stress-test",
       "name": "Stress Test",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "description": "CPU / GPU / disk / memory stress with live usage, temperature and OS latency curves",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.3.0/stress-test-0.3.0-windows-x64.rbtp",
-      "sha256": "e7615ee6ffdc6f712131463fb33e58a2b25fd8c76377273b1f0c9a701b5529db",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.3.1/stress-test-0.3.1-windows-x64.rbtp",
+      "sha256": "b280a6385a0057ee452915bacd4d3ecf99fbd62775745aa71ab7121b0affcada",
       "protocol": 1,
       "platform": "windows-x64"
     },
     {
       "id": "system-info",
       "name": "System Info",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "description": "Hardware, resources, GPU, OS and network information with live refresh",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.3.0/system-info-0.3.0-linux-x64.rbtp",
-      "sha256": "5cd15232915621b71594007978739717c75a3bb512aa9a1dd2050d06a2c3e57d",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.3.1/system-info-0.3.1-linux-x64.rbtp",
+      "sha256": "2f674444972c117ced1a0d1224a5f8dd2935565508f9f3e091173b0f6f278073",
       "protocol": 1,
       "platform": "linux-x64"
     },
     {
       "id": "system-info",
       "name": "System Info",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "description": "Hardware, resources, GPU, OS and network information with live refresh",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.3.0/system-info-0.3.0-windows-x64.rbtp",
-      "sha256": "b0afeb95cafe86cfacdc3ac26c21ff1dd9f20e05ac9f663cf1932679469d8d54",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.3.1/system-info-0.3.1-windows-x64.rbtp",
+      "sha256": "0c2cb17ab7c597aef64802b2dfb1af6207932c4b5a2a4a019030d180aca6b76c",
       "protocol": 1,
       "platform": "windows-x64"
     }
