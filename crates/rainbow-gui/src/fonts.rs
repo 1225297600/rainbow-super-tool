@@ -97,7 +97,35 @@ fn scan_dirs(dirs: &[&str]) -> Vec<PathBuf> {
     out
 }
 
+/// Bigger default text styles so the UI is comfortable to read.
+fn apply_text_styles(ctx: &egui::Context) {
+    use eframe::egui::{FontFamily, FontId, TextStyle};
+    let mut style = (*ctx.style()).clone();
+    style.text_styles = [
+        (
+            TextStyle::Heading,
+            FontId::new(26.0, FontFamily::Proportional),
+        ),
+        (TextStyle::Body, FontId::new(17.0, FontFamily::Proportional)),
+        (
+            TextStyle::Monospace,
+            FontId::new(15.0, FontFamily::Monospace),
+        ),
+        (
+            TextStyle::Button,
+            FontId::new(16.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(14.0, FontFamily::Proportional),
+        ),
+    ]
+    .into();
+    ctx.set_style(style);
+}
+
 pub fn install(ctx: &egui::Context) -> Installed {
+    apply_text_styles(ctx);
     let mut defs = FontDefinitions::default();
     for path in candidates() {
         let Ok(meta) = std::fs::metadata(&path) else {

@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -30,3 +30,5 @@ semver = "1"
 opt-level = "s"
 lto = "thin"
 strip = true
+codegen-units = 1
+panic = "abort"

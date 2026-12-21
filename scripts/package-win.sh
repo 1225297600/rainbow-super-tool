@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Package the Windows artifacts for release v<ver>:
-#   release/v<ver>/win/rainbow-super-tool-<ver>-win-x64.zip
-#   release/v<ver>/win/rainbow-super-tool-<ver>-win-x64-setup.exe   (NSIS)
-#   release/v<ver>/plugins/system-info-<ver>-windows-x64.rbtp
+# Package the Windows artifacts for release v<ver> — GUI and CLI are separate:
+#   release/v<ver>/win/rainbow-super-tool-<ver>-win-x64.zip       (GUI only)
+#   release/v<ver>/win/rainbow-super-tool-<ver>-win-x64-setup.exe (NSIS, GUI only)
+#   release/v<ver>/win/rbt-<ver>-win-x64.zip                      (CLI only)
+#   release/v<ver>/plugins/<id>-<ver>-windows-x64.rbtp
 # Expects `cargo build --release --target x86_64-pc-windows-gnu -p rainbow-cli -p rainbow-gui`
 # and scripts/package-plugin.sh ... x86_64-pc-windows-gnu to have run already.
 set -euo pipefail
@@ -22,28 +23,25 @@ for id in "${PLUGIN_IDS[@]}"; do
 done
 command -v makensis >/dev/null || { echo "makensis (NSIS) not installed" >&2; exit 1; }
 
-STAGE="$ROOT/target/package/win/rainbow-super-tool-$VER-win-x64"
-rm -rf "$STAGE"
-mkdir -p "$STAGE/plugins" "$OUT/win" "$OUT/plugins"
+mkdir -p "$OUT/win" "$OUT/plugins"
 
-cp "$BIN_CLI" "$STAGE/rbt.exe"
-cp "$BIN_GUI" "$STAGE/rainbow-super-tool.exe"
-for id in "${PLUGIN_IDS[@]}"; do
-  cp "$ROOT/target/bundled-win/$id-$TARGET.rbtp" "$STAGE/plugins/$id.rbtp"
-  cp "$ROOT/target/bundled-win/$id-$TARGET.rbtp" "$OUT/plugins/$id-$VER-windows-x64.rbtp"
-done
-cp README.md "$STAGE/README.md"
-cp LICENSE "$STAGE/LICENSE"
-cp -r docs "$STAGE/docs"
-for id in "${PLUGIN_IDS[@]}"; do
-  mkdir -p "$STAGE/plugins/$id"
-  cp "plugins/$id/README.md" "$STAGE/plugins/$id/README.md"
-done
+stage_common() {
+  local stage="$1"
+  mkdir -p "$stage/plugins"
+  cp README.md "$stage/README.md"
+  cp LICENSE "$stage/LICENSE"
+  cp -r docs "$stage/docs"
+  for id in "${PLUGIN_IDS[@]}"; do
+    mkdir -p "$stage/plugins/$id" "$stage/docs/plugins/$id"
+    cp "plugins/$id/README.md" "$stage/plugins/$id/README.md"
+    cp "plugins/$id/README.md" "$stage/docs/plugins/$id/README.md"
+  done
+}
 
-# ---- portable zip ----
-ZIP="$OUT/win/rainbow-super-tool-$VER-win-x64.zip"
-rm -f "$ZIP"
-python3 - "$ROOT/target/package/win" "rainbow-super-tool-$VER-win-x64" "$ZIP" <<'PY'
+zip_dir() {
+  local base="$1" top="$2" out="$3"
+  rm -f "$out"
+  python3 - "$base" "$top" "$out" <<'PY'
 import os, sys, zipfile
 base, top, out = sys.argv[1:4]
 root = os.path.join(base, top)
@@ -54,8 +52,37 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(full, os.path.join(top, os.path.relpath(full, root)))
 print(out)
 PY
+}
 
-# ---- NSIS installer ----
+for id in "${PLUGIN_IDS[@]}"; do
+  cp "$ROOT/target/bundled-win/$id-$TARGET.rbtp" "$OUT/plugins/$id-$VER-windows-x64.rbtp"
+done
+
+# ============================== CLI only ======================================
+CLI_STAGE="$ROOT/target/package/win/rbt-$VER-win-x64"
+rm -rf "$CLI_STAGE"
+mkdir -p "$CLI_STAGE"
+stage_common "$CLI_STAGE"
+cp "$BIN_CLI" "$CLI_STAGE/rbt.exe"
+for id in "${PLUGIN_IDS[@]}"; do
+  cp "$ROOT/target/bundled-win/$id-$TARGET.rbtp" "$CLI_STAGE/plugins/$id.rbtp"
+done
+zip_dir "$ROOT/target/package/win" "rbt-$VER-win-x64" "$OUT/win/rbt-$VER-win-x64.zip"
+
+# ============================== GUI only ======================================
+STAGE="$ROOT/target/package/win/rainbow-super-tool-$VER-win-x64"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+stage_common "$STAGE"
+cp "$BIN_GUI" "$STAGE/rainbow-super-tool.exe"
+for id in "${PLUGIN_IDS[@]}"; do
+  cp "$ROOT/target/bundled-win/$id-$TARGET.rbtp" "$STAGE/plugins/$id.rbtp"
+done
+
+ZIP="$OUT/win/rainbow-super-tool-$VER-win-x64.zip"
+zip_dir "$ROOT/target/package/win" "rainbow-super-tool-$VER-win-x64" "$ZIP"
+
+# ---- NSIS installer (GUI) ----
 LOGO_NSH="$(mktemp --suffix=.nsh)"
 trap 'rm -f "$LOGO_NSH"' EXIT
 python3 - assets/branding/logo.txt "$LOGO_NSH" <<'PY'

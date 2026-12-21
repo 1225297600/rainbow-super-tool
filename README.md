@@ -30,16 +30,20 @@
 
 GitHub Release 页：<https://github.com/1225297600/rainbow-super-tool/releases>
 
+图形界面与命令行**分开打包**，按需下载（两者都自带默认插件，互不依赖）。
+
 ### Linux
 
-- **安装包（.deb）**：`sudo apt install ./rainbow-super-tool_0.2.2_amd64.deb`
-  - 安装后可用 `rbt`（命令行）和 `rainbow-super-tool`（图形界面，应用菜单里也有）
-- **便携版 / 只要命令行**：解压 `rainbow-super-tool-0.2.2-linux-x64.tar.gz`，把 `rbt` 放到 `PATH` 里，同目录的 `plugins/` 跟着放（或放到 `/usr/lib/rainbow-super-tool/plugins/`）
+- **图形界面（.deb）**：`sudo apt install ./rainbow-super-tool_0.3.0_amd64.deb`
+- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.0-linux-x64.tar.gz` 运行其中的 `rainbow-super-tool`
+- **命令行（.deb）**：`sudo apt install ./rbt_0.3.0_amd64.deb`（只装 `rbt`，体积很小）
+- **命令行（便携）**：解压 `rbt-0.3.0-linux-x64.tar.gz`，把 `rbt` 放进 `PATH`（同目录 `plugins/` 跟着放）
 
 ### Windows
 
-- **安装包**：运行 `rainbow-super-tool-0.2.2-win-x64-setup.exe`（NSIS，需管理员权限，装到 Program Files；开始菜单有图形界面与 `rbt (CLI)` 快捷方式；安装完成页显示字符画 logo、版本与作者）
-- **便携版**：解压 `rainbow-super-tool-0.2.2-win-x64.zip` 直接运行
+- **图形界面（安装包）**：运行 `rainbow-super-tool-0.3.0-win-x64-setup.exe`（NSIS，需管理员权限，装到 Program Files；开始菜单有快捷方式；安装完成页显示字符画 logo、版本与作者）
+- **图形界面（便携）**：解压 `rainbow-super-tool-0.3.0-win-x64.zip` 直接运行
+- **命令行（便携）**：解压 `rbt-0.3.0-win-x64.zip`，运行 `rbt.exe`（可放进任意目录并加入 `PATH`）
 - 安装包未做代码签名，首次运行 SmartScreen 可能提示「未知发布者」
 
 首次启动会把随包的默认插件（系统信息、压力测试）解到数据目录并记入操作日志；卸载后不会自动装回，可以在插件页重新安装。
@@ -48,9 +52,11 @@ GitHub Release 页：<https://github.com/1225297600/rainbow-super-tool/releases>
 
 ### 图形界面
 
-- **顶栏**：插件 / 更新 / 操作日志 / 关于，右上角 `English | 中文`（语言切换不落盘）
+- **主窗口**：顶栏 插件 / 更新 / 操作日志 / 关于，右上角 `English | 中文`（语言切换不落盘）
 - **插件页**：已安装插件列表（打开 / 卸载；卸载需要输入插件 id，完成后提示重启程序），下方是插件索引（一键安装）
-- **插件视图页**：从插件页「打开」进入。系统信息支持刷新间隔 0.5–5 秒、暂停、立即刷新；压力测试固定每秒采样，顶部是目标 / 强度 / 时长 / 开始 / 停止控制条，下方是实时曲线
+- **打开插件 = 新开一个窗口**：从插件页点「打开」，插件在独立窗口里显示，主窗口可以继续管理其他插件（可同时打开多个）
+  - 系统信息窗口：刷新间隔 0.5–5 秒、暂停、立即刷新；卡片式指标 + 进度条
+  - 压力测试窗口：顶部是目标 / 强度 / 时长 / 开始 / 停止控制条，固定每秒采样，下方是四条实时曲线
 - **更新页**：检查更新、下载安装包、应用更新（预留）
 - **操作日志页**：安装、卸载、更新、压力测试等操作全部留痕
 - **关于页**：版本、作者 `zzl+why`
@@ -110,8 +116,9 @@ proxy = "http://127.0.0.1:7897"
 
 ## 开发者文档
 
-目录结构、构建与打包脚本、插件开发说明见 [PROJECT.md](PROJECT.md)；
-各插件介绍见 [系统信息](plugins/system-info/README.md)、[压力测试](plugins/stress-test/README.md)。
+- 目录结构、构建与打包脚本：[PROJECT.md](PROJECT.md)
+- 插件开发指南（协议、视图 schema、最小示例、打包发布、测试清单）：[docs/plugin-development.md](docs/plugin-development.md)
+- 插件介绍：[系统信息](plugins/system-info/README.md)、[压力测试](plugins/stress-test/README.md)
 
 ## 许可证
 

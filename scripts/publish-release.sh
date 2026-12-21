@@ -51,14 +51,17 @@ print(f"""## Rainbow Super Tool v{v}
 ### 功能亮点
 - **系统信息**：架构 / CPU 型号与大小核 / 频率缓存 / 主板 BIOS、CPU·内存·磁盘·温度实时用量、GPU（型号 / 驱动 / 显存 / 占用 / 温度）、系统版本、网卡 MAC/IP/收发速率
 - **压力测试**：任选 CPU / GPU / 磁盘 / 内存加压，强度 10–100%、时长可调，实时曲线显示用量、温度、磁盘吞吐、OS 延迟
-- **插件化**：默认附带上面两个插件，更多插件可在「插件」页或 `rbt plugin install` 按需安装；卸载后提示重启
+- **插件化**：默认附带上面两个插件，更多插件可在「插件」页或 `rbt plugin install` 按需安装；插件在独立窗口中打开，可同时开多个；卸载后提示重启
+- **图形界面与命令行分开打包**：GUI 安装包只含图形界面，CLI 安装包只含 `rbt`（轻量，Linux .deb 仅依赖 libc）
 - **操作保护**：卸载插件需输入插件 id，应用更新需输入 INSTALL，启动压测需二次确认；全程操作日志
 - **更新**：GUI 更新页与 `rbt update check / download`；应用更新为预留流程
-- 文档：README 增加界面截图与插件索引，插件详细介绍见 plugins/<id>/README.md
+- 文档：README 含界面截图与插件索引，插件开发指南见 docs/plugin-development.md
 
 ### 安装
-- Linux：`sudo apt install ./rainbow-super-tool_{v}_amd64.deb`（命令行 `rbt`，图形界面 `rainbow-super-tool`）；便携版 `rainbow-super-tool-{v}-linux-x64.tar.gz`
-- Windows：运行 `rainbow-super-tool-{v}-win-x64-setup.exe`（未签名 GNU 构建，首次运行可能提示未知发布者）；便携版 `rainbow-super-tool-{v}-win-x64.zip`""")
+- 图形界面（Linux）：`sudo apt install ./rainbow-super-tool_{v}_amd64.deb`；便携版 `rainbow-super-tool-{v}-linux-x64.tar.gz`
+- 命令行（Linux）：`sudo apt install ./rbt_{v}_amd64.deb`；便携版 `rbt-{v}-linux-x64.tar.gz`
+- 图形界面（Windows）：运行 `rainbow-super-tool-{v}-win-x64-setup.exe`（未签名 GNU 构建，首次运行可能提示未知发布者）；便携版 `rainbow-super-tool-{v}-win-x64.zip`
+- 命令行（Windows）：便携版 `rbt-{v}-win-x64.zip`""")
 PY
 )"
   BODY="$(python3 -c 'import json,sys; print(json.dumps({"tag_name": sys.argv[1], "name": "Rainbow Super Tool " + sys.argv[1], "body": sys.stdin.read(), "draft": False, "prerelease": False}))' "$TAG" <<<"$NOTES")"

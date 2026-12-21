@@ -2,7 +2,7 @@
 ;
 ; Required defines (pass on the makensis command line):
 ;   VERSION    0.1.0
-;   INPUT_DIR  directory whose contents are installed (rainbow-super-tool.exe, rbt.exe, plugins\...)
+;   INPUT_DIR  directory whose contents are installed (rainbow-super-tool.exe, plugins\..., docs\...)
 ;   OUTFILE    output setup exe path
 ;   ICON       rainbow.ico path
 ;   LOGO_NSH   optional path to a .nsh defining LOGOTXT (logo lines with $\r$\n) for the finish page
@@ -81,7 +81,7 @@ Function FinishPage
   Pop $R1
   ; replace | with real newlines in the static text
   SendMessage $R1 ${WM_SETFONT} $R0 1
-  ${NSD_CreateLabel} 0 112u 100% 24u "Author: ${APP_PUBLISHER}$\r$\n${APP_URL}$\r$\nCLI: rbt.exe (run it from cmd / PowerShell)"
+  ${NSD_CreateLabel} 0 112u 100% 24u "Author: ${APP_PUBLISHER}$\r$\n${APP_URL}$\r$\nCLI: separate rbt package (see Releases)"
   Pop $0
   nsDialogs::Show
 FunctionEnd
@@ -104,7 +104,6 @@ Section "Install"
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\rainbow-super-tool.exe" "" "$INSTDIR\rainbow-super-tool.exe" 0
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\rbt (CLI).lnk" "$INSTDIR\rbt.exe" "" "$INSTDIR\rbt.exe" 0
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk" "$INSTDIR\uninstall.exe"
   CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\rainbow-super-tool.exe" "" "$INSTDIR\rainbow-super-tool.exe" 0
 
@@ -115,15 +114,14 @@ SectionEnd
 
 Section "Uninstall"
   Delete "$INSTDIR\rainbow-super-tool.exe"
-  Delete "$INSTDIR\rbt.exe"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\LICENSE"
   RMDir /r "$INSTDIR\plugins"
+  RMDir /r "$INSTDIR\docs"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
-  Delete "$SMPROGRAMS\${APP_NAME}\rbt (CLI).lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
   Delete "$DESKTOP\${APP_NAME}.lnk"

@@ -14,7 +14,7 @@
 4. Logo 只在特殊位置出现：`rbt version`/`about`、CLI TUI About 页、GUI About 页、Windows NSIS 安装完成页。系统信息等功能页不显示 logo。唯一来源 `scripts/gen-logo.py` → `assets/branding/*`。
 5. 破坏性操作必须二次确认，策略表唯一源 `crates/rainbow-core/src/confirm.rs`；带确认词的操作（uninstall=插件 id、update.install=INSTALL、cache.purge=PURGE、config.reset=RESET）裸 `--yes` 不通过。
 6. 审计日志 JSONL 落 `<data>/logs/audit-YYYY-MM-DD.jsonl`，GUI 底部面板、日志页、`rbt log` 读同一份。
-7. 文档分工：根 `README.md` 只做产品介绍（功能、截图、安装、用法、FAQ），**不写「方案 A/B」、JSON-RPC/协议、品牌/logo 生成脚本等内部设计**——那些只进 `PROJECT.md`；每个插件在自己目录下有 `README.md` 做详细介绍（功能、截图、参数、FAQ），主 README 的功能表链接到它们；截图放 `docs/images/`（打包时随 README 进安装包）。
+7. 文档分工：根 `README.md` 只做产品介绍（功能、截图、安装、用法、FAQ），**不写「方案 A/B」、JSON-RPC/协议、品牌/logo 生成脚本等内部设计**——那些只进 `PROJECT.md` / `docs/plugin-development.md`；每个插件在自己目录下有 `README.md` 做详细介绍（功能、截图、参数、FAQ），主 README 的功能表链接到它们；截图放 `docs/images/`（打包时随 README 进安装包）。插件开发指南：`docs/plugin-development.md` + Hermes skill `rainbow-plugin-dev`。
 
 ## 路径
 
@@ -30,7 +30,11 @@
 - 行分隔 JSON：`{"id":N,"method":"describe|poll|action|shutdown","params":{...}}` → `{"id":N,"ok":true,"result":...}` / `{"id":N,"ok":false,"error":"..."}`
 - `poll` 返回 `rainbow_core::view::View`（title + sections[{title, rows[label,value,note], meters[label,value,total,unit,text]}] + 可选 `charts[{title, unit, series[{name, points, color}]}]`，points 是最近 120 个采样，`Series::push_capped`/`sparkline` 提供环形缓冲与字符迷你图）；宿主在 params 里带 `lang/toolbox_version/data_dir/installed_plugins`
 - `action`：`params.name` + `params.arg`，插件自定义（stress-test 支持 `start {targets[], intensity, duration_s}` / `stop` / `status`）；CLI `rbt plugin action <id> <name> [--arg json] [--yes]` 或 `--targets/--intensity/--duration`；`start` 成功后 CLI 保持进程滚动打印视图直到停止；GUI 走 `Cmd::PluginAction` + `Msg::ActionResult`
-- 插件视图页：GUI 不再有独立的 System Info 页签；顶栏只有 插件 / 更新 / 操作日志 / 关于，默认打开插件页，任意插件从插件页「打开」进入 `Page::Plugin(id)` 通用 View 页（含 charts 折线图，`draw_chart` 用 painter 画线）；`stress-test` 视图不显示刷新间隔/暂停/立即刷新控件，worker 对 stress-test 固定 1 s 轮询（`refresh_ms` 不生效）；视图页顶部另有 stress-test 控制条（目标勾选 / 强度 / 时长 / Start / Stop）
+- GUI 插件窗口：主窗口（Plugins / Update / Logs / About）不再有独立 System Info 页签；插件从插件页「打开」→ **独立的原生窗口**（`ctx.show_viewport_immediate(ViewportId::from_hash_of(("rbt-plugin", id)), ...)`，960x760，可同时开多个）；`App.windows: Vec<PluginWindow>`，confirm 弹窗按 `ConfirmState.window` 画在触发它的那个窗口里（`confirm_ui` 自由函数），`plugin_windows()` 里先 `std::mem::take(&mut self.windows)` 再逐个渲染，动作收集到 `WinAction` 关窗后统一 apply；`RBST_PAGE=stress|sysinfo` 启动即开对应插件窗口
+- GUI worker：多订阅 `subs: HashMap<id, Sub>`，`Cmd::Subscribe/Unsubscribe/PollNow(Option<id>)`，`Msg::View(id, result)`；所有网络操作（RefreshIndex / InstallPlugin / CheckUpdate / DownloadUpdate）放 detached thread 用 clone 的 `Sender<Msg>` 回传，worker 主循环只做本地命令与轮询（解决「打开插件正在采集要等很久 / 卸载卡住」：以前单线程被 GitHub 请求阻塞）；卸载前先 `shutdown_sub` 停进程再删目录（Windows exe 占用）
+- GUI 字体：`fonts::apply_text_styles` 设 Heading 26 / Body 17 / Monospace 15 / Button 16.5 / Small 14；app.rs 里内联字号同步放大（section 标题 18、note 13、图表高 160、进度条 260x16）
+- `stress_running(view)` 同时匹配 label `State`/`状态` 与 value 前缀 `running`/包含 `运行中`（本地化状态曾导致中文界面 Stop 按钮灰掉）
+- 拆分安装包：`package-linux.sh` 出 `rainbow-super-tool_<v>_amd64.deb` + `rbt_<v>_amd64.deb`（CLI deb 只依赖 libc6/libgcc-s1）和两个 tar.gz；`package-win.sh` 出 GUI zip + setup.exe 与 `rbt-<v>-win-x64.zip`（NSIS 不再带 rbt.exe/快捷方式）；每个包各自带 plugins + docs；`gen-release-meta.py` 的 update.json 里 GUI 资产 platform=`linux-x64`/`windows-x64`，CLI 资产=`linux-x64-cli`/`windows-x64-cli`（update check 取精确匹配，不会选到 CLI 包）；`[profile.release]` 加 `codegen-units = 1`、`panic = "abort"` 压 CLI 体积
 - 卸载插件后：GUI 弹「需要重启」模态窗（`Msg::Uninstalled` 刷新已安装列表、若正在看该插件则退回插件页并清空订阅），CLI TUI 状态行与 `rbt plugin uninstall` 输出都带「请重启程序使卸载生效」
 - 插件进程按 `(plugin_id)` 常驻，宿主每次 poll 复用；`PluginProc::spawn` 校验 `protocol == 1`
 - 插件索引条目带 `platform`（`linux-x64`/`windows-x64`/`any`），安装时优先匹配本平台

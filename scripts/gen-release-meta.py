@@ -41,11 +41,15 @@ def main() -> None:
     linux_dir, win_dir, plug_dir = out / "linux", out / "win", out / "plugins"
     assets = []
     for p in sorted(linux_dir.iterdir()) if linux_dir.is_dir() else []:
-        if p.name.endswith(".deb"):
+        if p.name.startswith("rainbow-super-tool_") and p.name.endswith(".deb"):
             assets.append(asset("linux-x64", p))
+        elif p.name.startswith("rbt_") and p.name.endswith(".deb"):
+            assets.append(asset("linux-x64-cli", p))
     for p in sorted(win_dir.iterdir()) if win_dir.is_dir() else []:
         if p.name.endswith("-setup.exe"):
             assets.append(asset("windows-x64", p))
+        elif p.name.startswith("rbt-") and p.name.endswith(".zip"):
+            assets.append(asset("windows-x64-cli", p))
 
     update = {
         "version": ver,

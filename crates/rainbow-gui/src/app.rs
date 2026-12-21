@@ -1,4 +1,6 @@
-//! The egui App: side nav + central page + bottom audit bar + confirm modal.
+//! The egui App: main window (Plugins / Update / Operation Log / About) plus
+//! one native plugin window per opened plugin, a bottom audit bar and confirm
+//! modals.
 
 use crate::worker::{self, Cmd, Msg};
 use eframe::egui::{self, Color32, FontId, RichText, TextFormat};
@@ -15,7 +17,6 @@ use std::sync::mpsc::{Receiver, Sender};
 
 #[derive(Clone, PartialEq)]
 enum Page {
-    Plugin(String),
     Plugins,
     Update,
     Logs,
@@ -41,14 +42,56 @@ struct ConfirmState {
     message: String,
     input: String,
     pending: Pending,
+    /// Which viewport shows the modal: `None` = main window, `Some(id)` = plugin window.
+    window: Option<String>,
+}
+
+/// One opened plugin, rendered in its own native window.
+struct PluginWindow {
+    id: String,
+    view: Option<View>,
+    error: Option<String>,
+    paused: bool,
+    stress_targets: Vec<String>,
+    stress_intensity: u32,
+    stress_duration: u64,
+}
+
+impl PluginWindow {
+    fn new(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            view: None,
+            error: None,
+            paused: false,
+            stress_targets: vec!["cpu".into()],
+            stress_intensity: 30,
+            stress_duration: 60,
+        }
+    }
+}
+
+/// UI actions collected inside a plugin window closure, applied afterwards.
+enum WinAction {
+    RefreshMs(u64),
+    Pause(bool),
+    RefreshNow,
+    StressStart {
+        targets: Vec<String>,
+        intensity: u32,
+        duration_s: u64,
+    },
+    StressStop,
+    RequestIndex,
+    InstallPlugin(String),
 }
 
 pub struct App {
     page: Page,
     tx: Sender<Cmd>,
     rx: Receiver<Msg>,
-    view: Option<View>,
-    view_error: Option<String>,
+    windows: Vec<PluginWindow>,
+    pending_focus: Option<String>,
     plugins: Vec<manager::InstalledPlugin>,
     index: Option<Result<Vec<IndexEntry>, String>>,
     index_requested: bool,
@@ -59,13 +102,7 @@ pub struct App {
     update_download: Option<Result<String, String>>,
     confirm: Option<ConfirmState>,
     refresh_ms: u64,
-    paused: bool,
-    sysinfo_install_requested: bool,
     titled_zh: bool,
-    view_plugin: String,
-    stress_targets: Vec<String>,
-    stress_intensity: u32,
-    stress_duration: u64,
     restart_notice: Option<String>,
 }
 
@@ -77,30 +114,28 @@ impl App {
         worker::spawn(cmd_rx, msg_tx, s.clone());
         let _ = cmd_tx.send(Cmd::RefreshPlugins);
         let _ = cmd_tx.send(Cmd::ReloadLogs);
-        let (initial_page, initial_plugin) = match std::env::var("RBST_PAGE").ok().as_deref() {
-            Some("plugins") => (Page::Plugins, String::new()),
-            Some("update") => (Page::Update, String::new()),
-            Some("logs") => (Page::Logs, String::new()),
-            Some("about") => (Page::About, String::new()),
-            Some("stress") => (
-                Page::Plugin("stress-test".into()),
-                "stress-test".to_string(),
-            ),
-            Some("sysinfo") | Some("system-info") => (
-                Page::Plugin("system-info".into()),
-                "system-info".to_string(),
-            ),
-            _ => (Page::Plugins, String::new()),
-        };
-        if !initial_plugin.is_empty() {
-            let _ = cmd_tx.send(Cmd::Subscribe(Some(initial_plugin.clone())));
-        }
+        let (page, initial_plugins): (Page, Vec<&str>) =
+            match std::env::var("RBST_PAGE").ok().as_deref() {
+                Some("update") => (Page::Update, vec![]),
+                Some("logs") => (Page::Logs, vec![]),
+                Some("about") => (Page::About, vec![]),
+                Some("stress") => (Page::Plugins, vec!["stress-test"]),
+                Some("sysinfo") | Some("system-info") => (Page::Plugins, vec!["system-info"]),
+                _ => (Page::Plugins, vec![]),
+            };
+        let windows: Vec<PluginWindow> = initial_plugins
+            .iter()
+            .map(|id| {
+                let _ = cmd_tx.send(Cmd::Subscribe(id.to_string()));
+                PluginWindow::new(id)
+            })
+            .collect();
         Self {
-            page: initial_page,
+            page,
             tx: cmd_tx,
             rx: msg_rx,
-            view: None,
-            view_error: None,
+            windows,
+            pending_focus: None,
             plugins: manager::installed(),
             index: None,
             index_requested: false,
@@ -111,13 +146,7 @@ impl App {
             update_download: None,
             confirm: None,
             refresh_ms: s.refresh(),
-            paused: false,
-            sysinfo_install_requested: false,
             titled_zh: i18n::is_zh(),
-            view_plugin: initial_plugin,
-            stress_targets: vec!["cpu".into()],
-            stress_intensity: 30,
-            stress_duration: 60,
             restart_notice: None,
         }
     }
@@ -130,17 +159,18 @@ impl App {
     fn drain(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::View(r) => match r {
-                    Ok(v) => {
-                        self.view = Some(v);
-                        self.view_error = None;
+                Msg::View(id, r) => {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                        match r {
+                            Ok(v) => {
+                                w.view = Some(v);
+                                w.error = None;
+                            }
+                            Err(e) => w.error = Some(e),
+                        }
                     }
-                    Err(e) => self.view_error = Some(e),
-                },
-                Msg::Plugins(p) => {
-                    self.plugins = p;
-                    self.sysinfo_install_requested = false;
                 }
+                Msg::Plugins(p) => self.plugins = p,
                 Msg::Index(r) => {
                     self.index_requested = false;
                     self.index = Some(r);
@@ -158,22 +188,23 @@ impl App {
                     );
                     self.index_requested = true;
                     self.tx.send(Cmd::RefreshIndex).ok();
-                    if matches!(self.page, Page::Plugin(_)) && !self.view_plugin.is_empty() {
-                        let id = self.view_plugin.clone();
-                        self.tx.send(Cmd::Subscribe(Some(id))).ok();
+                    self.plugins = manager::installed();
+                    if self.windows.iter().any(|w| w.id == id && w.view.is_none()) {
+                        self.tx.send(Cmd::Subscribe(id)).ok();
                     }
                 }
                 Msg::Uninstalled(id) => {
                     self.set_status(format!("{} {}", t("Uninstalled:", "已卸载："), id), false);
-                    self.view = None;
-                    self.view_error = None;
-                    self.paused = false;
-                    self.plugins = manager::installed();
-                    let was_viewing = matches!(&self.page, Page::Plugin(p) if *p == id);
-                    if was_viewing {
-                        self.view_plugin.clear();
-                        self.page = Page::Plugins;
+                    self.windows.retain(|w| w.id != id);
+                    if self
+                        .confirm
+                        .as_ref()
+                        .map(|c| c.window.as_deref() == Some(id.as_str()))
+                        .unwrap_or(false)
+                    {
+                        self.confirm = None;
                     }
+                    self.plugins = manager::installed();
                     self.restart_notice = Some(format!(
                         "{}\n{}",
                         format!(
@@ -214,8 +245,6 @@ impl App {
                 Msg::Error(e) => self.set_status(e, true),
             }
         }
-        // Fix: Msg::Index carries the payload — handled below by re-matching is
-        // not possible after the fact, so we store it in `drain_index`.
     }
 
     fn request_index(&mut self) {
@@ -232,6 +261,17 @@ impl App {
         message: String,
         pending: Pending,
     ) {
+        self.open_confirm_in(None, action, target, message, pending);
+    }
+
+    fn open_confirm_in(
+        &mut self,
+        window: Option<String>,
+        action: &'static str,
+        target: &str,
+        message: String,
+        pending: Pending,
+    ) {
         let req = confirm::requirement(action, target);
         self.confirm = Some(ConfirmState {
             action,
@@ -240,6 +280,7 @@ impl App {
             message,
             input: String::new(),
             pending,
+            window,
         });
     }
 
@@ -302,13 +343,25 @@ impl App {
         }
     }
 
-    fn open_plugin_view(&mut self, id: &str) {
-        self.view_plugin = id.to_string();
-        self.page = Page::Plugin(id.to_string());
-        self.view = None;
-        self.view_error = None;
-        self.paused = false;
-        self.tx.send(Cmd::Subscribe(Some(id.to_string()))).ok();
+    /// Open a plugin in its own window (or focus the existing one).
+    fn open_plugin(&mut self, id: &str) {
+        if self.windows.iter().any(|w| w.id == id) {
+            self.pending_focus = Some(id.to_string());
+            return;
+        }
+        self.windows.push(PluginWindow::new(id));
+        self.tx.send(Cmd::Subscribe(id.to_string())).ok();
+    }
+
+    fn cancel_confirm(&mut self, c: ConfirmState) {
+        audit::log(
+            "gui",
+            c.action,
+            &c.target,
+            "cancelled",
+            "user cancelled at prompt",
+        );
+        self.set_status(t("Cancelled", "已取消").to_string(), false);
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
@@ -368,294 +421,185 @@ impl App {
                     .map(audit::format_line)
                     .collect();
                 for line in recent.into_iter().rev() {
-                    ui.label(RichText::new(line).weak().monospace().size(11.0));
+                    ui.label(RichText::new(line).weak().monospace().size(13.0));
                 }
             });
     }
 
-    fn view_page(&mut self, ui: &mut egui::Ui) {
-        let plugin_id = self.view_plugin.clone();
-        let installed = self.plugins.iter().any(|p| p.manifest.id == plugin_id);
-        ui.horizontal(|ui| {
-            let title = self
+    /// Render all open plugin windows; each gets its own OS window.
+    fn plugin_windows(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.pending_focus.take() {
+            ctx.send_viewport_cmd_to(
+                egui::ViewportId::from_hash_of(("rbt-plugin", id)),
+                egui::ViewportCommand::Focus,
+            );
+        }
+        if self.windows.is_empty() {
+            return;
+        }
+        let windows = std::mem::take(&mut self.windows);
+        let mut keep: Vec<PluginWindow> = Vec::with_capacity(windows.len());
+        let installed_ids: Vec<String> =
+            self.plugins.iter().map(|p| p.manifest.id.clone()).collect();
+        let refresh_ms = self.refresh_ms;
+        let tx = self.tx.clone();
+        let mut confirm = self.confirm.take();
+
+        for mut w in windows {
+            let vid = egui::ViewportId::from_hash_of(("rbt-plugin", w.id.clone()));
+            let view_title = w
                 .view
                 .as_ref()
                 .map(|v| v.title.clone())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| plugin_id.clone());
-            ui.heading(title);
-            if plugin_id != "stress-test" {
-                ui.separator();
-                let mut ms = self.refresh_ms;
-                egui::ComboBox::from_id_salt("refresh_ms")
-                    .selected_text(format!("{:.1}s", ms as f64 / 1000.0))
-                    .show_ui(ui, |ui| {
-                        for v in [500u64, 1000, 2000, 5000] {
-                            ui.selectable_value(&mut ms, v, format!("{:.1}s", v as f64 / 1000.0));
-                        }
-                    });
-                if ms != self.refresh_ms {
-                    self.refresh_ms = ms;
-                    self.tx.send(Cmd::SetRefreshMs(ms)).ok();
-                }
-                ui.label(t("refresh", "刷新间隔"));
-                if ui
-                    .button(if self.paused {
-                        t("Resume", "继续")
-                    } else {
-                        t("Pause", "暂停")
-                    })
-                    .clicked()
-                {
-                    self.paused = !self.paused;
-                    let sub = if self.paused {
-                        None
-                    } else {
-                        Some(plugin_id.clone())
-                    };
-                    self.tx.send(Cmd::Subscribe(sub)).ok();
-                }
-                if ui.button(t("Refresh now", "立即刷新")).clicked() && !self.paused {
-                    self.tx.send(Cmd::PollNow).ok();
-                }
-            }
-        });
-        ui.separator();
-        if !installed {
-            ui.label(format!(
-                "{} '{}' {}",
-                t("Plugin", "插件"),
-                plugin_id,
-                t("is not installed.", "未安装。")
-            ));
-            if ui
-                .button(format!(
-                    "{} {} {}",
-                    t("Install", "从索引安装"),
-                    plugin_id,
-                    t("from index", "")
-                ))
-                .clicked()
-            {
-                let pid = plugin_id.clone();
-                self.open_confirm(
-                    "plugin.install",
-                    &pid,
-                    format!(
-                        "{} {}?",
-                        t(
-                            "Install plugin from the plugin index:",
-                            "从插件索引安装插件？"
-                        ),
-                        pid
-                    ),
-                    Pending::InstallPlugin(plugin_id.clone()),
-                );
-            }
-            self.request_index();
-            return;
-        }
-        if plugin_id == "stress-test" {
-            self.stress_bar(ui);
-            ui.separator();
-        }
-        if let Some(err) = &self.view_error {
-            ui.colored_label(Color32::from_rgb(0xff, 0x45, 0x3a), err);
-            return;
-        }
-        let Some(view) = self.view.clone() else {
-            ui.label(t("Collecting…", "正在采集…"));
-            return;
-        };
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for sec in &view.sections {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.label(
-                            RichText::new(&sec.title)
-                                .strong()
-                                .size(15.0)
-                                .color(Color32::from_rgb(0xff, 0x95, 0x00)),
-                        );
-                        egui::Grid::new(format!("grid-{}", sec.title))
-                            .num_columns(2)
-                            .spacing([24.0, 4.0])
-                            .striped(true)
-                            .show(ui, |ui| {
-                                for row in &sec.rows {
-                                    ui.label(
-                                        RichText::new(&row.label)
-                                            .color(Color32::from_rgb(0x34, 0xc7, 0x59)),
-                                    );
-                                    ui.vertical(|ui| {
-                                        ui.label(&row.value);
-                                        if !row.note.is_empty() {
-                                            ui.label(RichText::new(&row.note).weak().size(11.0));
-                                        }
-                                    });
-                                    ui.end_row();
-                                }
-                                for m in &sec.meters {
-                                    ui.label(
-                                        RichText::new(&m.label)
-                                            .color(Color32::from_rgb(0x34, 0xc7, 0x59)),
-                                    );
-                                    ui.horizontal(|ui| {
-                                        let frac = m.fraction();
-                                        let col = if frac > 0.9 {
-                                            Color32::from_rgb(0xff, 0x2d, 0x55)
-                                        } else if frac > 0.75 {
-                                            Color32::from_rgb(0xff, 0x95, 0x00)
-                                        } else {
-                                            Color32::from_rgb(0x34, 0xc7, 0x59)
-                                        };
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(220.0, 14.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            3.0,
-                                            Color32::from_rgb(40, 40, 50),
-                                        );
-                                        let mut fill = rect;
-                                        fill.set_width(rect.width() * frac);
-                                        ui.painter().rect_filled(fill, 3.0, col);
-                                        ui.label(m.default_text());
-                                    });
-                                    ui.end_row();
-                                }
-                            });
-                    });
-                    ui.add_space(6.0);
-                }
-                for ch in &view.charts {
-                    draw_chart(ui, ch);
-                    ui.add_space(6.0);
-                }
-            });
-    }
+                .unwrap_or_else(|| w.id.clone());
+            let title = format!("{} · {} v{}", view_title, ver::APP_NAME, ver::VERSION);
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([960.0, 760.0])
+                .with_min_inner_size([640.0, 480.0]);
+            let installed = installed_ids.iter().any(|x| x == &w.id);
+            let mut actions: Vec<WinAction> = Vec::new();
+            let mut closed = false;
+            let mut confirm_outcome: Option<bool> = None;
 
-    fn stress_bar(&mut self, ui: &mut egui::Ui) {
-        let running = self
-            .view
-            .as_ref()
-            .and_then(|v| {
-                v.sections
-                    .iter()
-                    .flat_map(|s| s.rows.iter())
-                    .find(|r| r.label == "State")
-            })
-            .map(|r| r.value.starts_with("running"))
-            .unwrap_or(false);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(t("Load targets", "加压目标")).strong());
-            ui.horizontal(|ui| {
-                for (id, label) in [
-                    ("cpu", t("CPU", "CPU")),
-                    ("gpu", t("GPU", "GPU")),
-                    ("disk", t("Disk", "磁盘")),
-                    ("mem", t("Memory", "内存")),
-                ] {
-                    let mut on = self.stress_targets.iter().any(|x| x == id);
-                    if ui.checkbox(&mut on, label).changed() {
-                        if on {
-                            if !self.stress_targets.iter().any(|x| x == id) {
-                                self.stress_targets.push(id.to_string());
-                            }
-                        } else {
-                            self.stress_targets.retain(|x| x != id);
-                        }
+            ctx.show_viewport_immediate(vid, builder, |ctx, _class| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    plugin_ui(ui, &mut w, installed, refresh_ms, &tx, &mut actions);
+                });
+                let belongs = confirm
+                    .as_ref()
+                    .map(|c| c.window.as_deref() == Some(w.id.as_str()))
+                    .unwrap_or(false);
+                if belongs {
+                    if let Some(c) = confirm.as_mut() {
+                        confirm_ui(ctx, c, &mut confirm_outcome);
                     }
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.label(t("Intensity", "强度"));
-                ui.add(egui::Slider::new(&mut self.stress_intensity, 10..=100).suffix("%"));
-                ui.separator();
-                ui.label(t("Duration", "时长"));
-                for (secs, label) in [
-                    (30u64, "30s".to_string()),
-                    (60, "60s".to_string()),
-                    (120, "120s".to_string()),
-                    (300, "300s".to_string()),
-                    (0, t("unlimited", "不限").to_string()),
-                ] {
-                    ui.selectable_value(&mut self.stress_duration, secs, label);
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    closed = true;
                 }
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
             });
-            ui.horizontal(|ui| {
-                let can_start = !self.stress_targets.is_empty() && !running;
-                if ui
-                    .add_enabled(
-                        can_start,
-                        egui::Button::new(t("Start stress test", "开始压力测试")),
-                    )
-                    .clicked()
-                {
-                    let targets = self.stress_targets.clone();
-                    let intensity = self.stress_intensity;
-                    let duration_s = self.stress_duration;
-                    let msg = format!(
-                        "{}: {} · {}% · {}\n{}",
-                        t("Start stress test", "启动压力测试"),
-                        targets.join(", "),
-                        intensity,
-                        if duration_s == 0 {
-                            t("unlimited", "不限").to_string()
+
+            if let Some(ok) = confirm_outcome {
+                if let Some(c) = confirm.take() {
+                    if ok {
+                        self.run_pending(c);
+                    } else {
+                        self.cancel_confirm(c);
+                    }
+                }
+            }
+            for act in actions {
+                match act {
+                    WinAction::RefreshMs(ms) => {
+                        self.refresh_ms = ms;
+                        self.tx.send(Cmd::SetRefreshMs(ms)).ok();
+                    }
+                    WinAction::Pause(p) => {
+                        w.paused = p;
+                        if p {
+                            self.tx.send(Cmd::Unsubscribe(w.id.clone())).ok();
                         } else {
-                            format!("{duration_s}s")
-                        },
-                        t(
-                            "This loads the machine (CPU / memory / disk / GPU). Start gently, one level at a time.",
-                            "这会为机器加压（CPU / 内存 / 磁盘 / GPU），请从低强度开始一档档抬。"
-                        )
-                    );
-                    self.open_confirm(
-                        "stress.start",
-                        "stress-test",
-                        msg,
-                        Pending::StressStart {
-                            targets,
+                            self.tx.send(Cmd::Subscribe(w.id.clone())).ok();
+                        }
+                    }
+                    WinAction::RefreshNow => {
+                        self.tx.send(Cmd::PollNow(Some(w.id.clone()))).ok();
+                    }
+                    WinAction::StressStart {
+                        targets,
+                        intensity,
+                        duration_s,
+                    } => {
+                        let msg = format!(
+                            "{}: {} · {}% · {}\n{}",
+                            t("Start stress test", "启动压力测试"),
+                            targets.join(", "),
                             intensity,
-                            duration_s,
-                        },
-                    );
+                            if duration_s == 0 {
+                                t("unlimited", "不限").to_string()
+                            } else {
+                                format!("{duration_s}s")
+                            },
+                            t(
+                                "This loads the machine (CPU / memory / disk / GPU). Start gently, one level at a time.",
+                                "这会为机器加压（CPU / 内存 / 磁盘 / GPU），请从低强度开始一档档抬。"
+                            )
+                        );
+                        self.open_confirm_in(
+                            Some(w.id.clone()),
+                            "stress.start",
+                            "stress-test",
+                            msg,
+                            Pending::StressStart {
+                                targets,
+                                intensity,
+                                duration_s,
+                            },
+                        );
+                    }
+                    WinAction::StressStop => {
+                        self.tx
+                            .send(Cmd::PluginAction {
+                                id: w.id.clone(),
+                                name: "stop".into(),
+                                arg: serde_json::json!({}),
+                            })
+                            .ok();
+                    }
+                    WinAction::RequestIndex => self.request_index(),
+                    WinAction::InstallPlugin(id) => {
+                        let pid = id.clone();
+                        self.open_confirm_in(
+                            Some(w.id.clone()),
+                            "plugin.install",
+                            &pid,
+                            format!(
+                                "{} {}?",
+                                t(
+                                    "Install plugin from the plugin index:",
+                                    "从插件索引安装插件？"
+                                ),
+                                pid
+                            ),
+                            Pending::InstallPlugin(id),
+                        );
+                    }
                 }
-                if ui
-                    .add_enabled(
-                        running,
-                        egui::Button::new(t("Stop", "停止")),
-                    )
-                    .clicked()
+            }
+            if closed {
+                self.tx.send(Cmd::Unsubscribe(w.id.clone())).ok();
+                if confirm
+                    .as_ref()
+                    .map(|c| c.window.as_deref() == Some(w.id.as_str()))
+                    .unwrap_or(false)
                 {
-                    self.tx
-                        .send(Cmd::PluginAction {
-                            id: "stress-test".into(),
-                            name: "stop".into(),
-                            arg: serde_json::json!({}),
-                        })
-                        .ok();
+                    confirm = None;
                 }
-                if self.stress_targets.is_empty() {
-                    ui.label(
-                        RichText::new(t("pick at least one target", "请至少勾选一项"))
-                            .color(Color32::from_rgb(0xff, 0x95, 0x00)),
-                    );
-                }
-            });
-        });
+            } else {
+                keep.push(w);
+            }
+        }
+        self.windows = keep;
+        // Keep any confirm opened by window actions this frame; otherwise
+        // restore the modal state that was being drawn.
+        if self.confirm.is_none() {
+            self.confirm = confirm;
+        }
     }
 
     fn plugins_page(&mut self, ui: &mut egui::Ui) {
         ui.heading(t("Plugins", "插件管理"));
-        ui.label(RichText::new(t(
-            "Core ships with no built-in features; everything else comes from plugins. system-info is the bundled default plugin.",
-            "核心不内置任何功能，功能都来自插件；system-info 是随安装包附带的默认插件。",
-        ))
-        .weak()
-        .size(12.0));
+        ui.label(
+            RichText::new(t(
+                "Features are extensions installed as plugins. Opened plugins get their own window.",
+                "功能以插件形式提供，打开插件会新开一个窗口。",
+            ))
+            .weak()
+            .size(14.0),
+        );
         ui.add_space(6.0);
         ui.label(RichText::new(t("Installed", "已安装")).strong());
         if self.plugins.is_empty() {
@@ -692,11 +636,11 @@ impl App {
                         }
                         if ui.button(t("Open", "打开")).clicked() {
                             let id = p.manifest.id.clone();
-                            self.open_plugin_view(&id);
+                            self.open_plugin(&id);
                         }
                     });
                 });
-                ui.label(RichText::new(p.dir.display().to_string()).weak().size(11.0));
+                ui.label(RichText::new(p.dir.display().to_string()).weak().size(13.0));
             });
         }
         ui.add_space(10.0);
@@ -775,7 +719,7 @@ impl App {
                 settings::load().update_url()
             ))
             .weak()
-            .size(11.0),
+            .size(13.0),
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -801,7 +745,7 @@ impl App {
                     "latest",
                     t(
                         "Apply update is reserved for a future release. Confirm to inspect the downloaded installer.",
-                        "应用更新为预留接口，v0.1 只查看已下载的安装包。",
+                        "应用更新为预留接口，只查看已下载的安装包。",
                     )
                     .to_string(),
                     Pending::ApplyUpdate,
@@ -833,7 +777,7 @@ impl App {
                 ui.label(
                     RichText::new(format!("{} → {}", ver::VERSION, info.version))
                         .strong()
-                        .size(16.0),
+                        .size(18.0),
                 );
                 if !info.notes.is_empty() {
                     ui.label(t("Release notes", "更新说明"));
@@ -870,7 +814,7 @@ impl App {
             ui.label(
                 RichText::new(rainbow_core::paths::logs_dir().display().to_string())
                     .weak()
-                    .size(11.0),
+                    .size(13.0),
             );
         });
         ui.separator();
@@ -887,7 +831,7 @@ impl App {
                     ui.label(
                         RichText::new(audit::format_line(e))
                             .monospace()
-                            .size(12.0)
+                            .size(14.0)
                             .color(col),
                     );
                 }
@@ -910,14 +854,14 @@ impl App {
                         Color32::from_rgb(rr, gg, bb)
                     };
                     let fmt = TextFormat {
-                        font_id: FontId::monospace(18.0),
+                        font_id: FontId::monospace(22.0),
                         color,
                         ..Default::default()
                     };
                     job.append(&ch.to_string(), 0.0, fmt);
                 }
                 let fmt = TextFormat {
-                    font_id: FontId::monospace(18.0),
+                    font_id: FontId::monospace(22.0),
                     color: Color32::TRANSPARENT,
                     ..Default::default()
                 };
@@ -942,11 +886,6 @@ impl App {
                     "English (toggle top-right / RBST_LANG=zh)"
                 }
             ));
-            ui.label(RichText::new(t(
-                "A GUI + CLI toolbox with external-process plugins (stdio JSON-RPC). The CLI (rbt) runs and installs without the GUI.",
-                "GUI + CLI 工具箱，插件为外部进程（stdio JSON-RPC）。命令行 rbt 可独立安装运行，不依赖 GUI。",
-            ))
-            .weak());
         });
     }
 
@@ -973,57 +912,20 @@ impl App {
         }
     }
 
-    fn confirm_modal(&mut self, ctx: &egui::Context) {
-        if self.confirm.is_none() {
+    /// Confirm modal for actions triggered from the main window.
+    fn confirm_main_modal(&mut self, ctx: &egui::Context) {
+        let belongs = self
+            .confirm
+            .as_ref()
+            .map(|c| c.window.is_none())
+            .unwrap_or(false);
+        if !belongs {
             return;
         }
-        let mut close: Option<bool> = None; // Some(true)=confirmed
-        egui::Window::new(t("Confirm", "确认操作"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                let c = self.confirm.as_mut().unwrap();
-                ui.label(&c.message);
-                ui.add_space(6.0);
-                match &c.req {
-                    Requirement::Simple => {
-                        ui.horizontal(|ui| {
-                            if ui.button(t("Confirm", "确认")).clicked() {
-                                close = Some(true);
-                            }
-                            if ui.button(t("Cancel", "取消")).clicked() {
-                                close = Some(false);
-                            }
-                        });
-                    }
-                    Requirement::Typed(tok) => {
-                        ui.colored_label(
-                            Color32::from_rgb(0xff, 0x95, 0x00),
-                            format!("{}:", t("Type this token to confirm", "请输入确认词以继续")),
-                        );
-                        ui.label(RichText::new(format!("[{tok}]")).strong().monospace());
-                        ui.add(egui::TextEdit::singleline(&mut c.input).desired_width(240.0));
-                        let ok = c.input == *tok;
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(ok, egui::Button::new(t("Confirm", "确认")))
-                                .clicked()
-                            {
-                                close = Some(true);
-                            }
-                            if ui.button(t("Cancel", "取消")).clicked() {
-                                close = Some(false);
-                            }
-                        });
-                    }
-                    Requirement::None => {
-                        if ui.button(t("OK", "好")).clicked() {
-                            close = Some(true);
-                        }
-                    }
-                }
-            });
+        let mut close: Option<bool> = None;
+        if let Some(c) = self.confirm.as_mut() {
+            confirm_ui(ctx, c, &mut close);
+        }
         match close {
             Some(true) => {
                 let c = self.confirm.take().unwrap();
@@ -1031,18 +933,298 @@ impl App {
             }
             Some(false) => {
                 let c = self.confirm.take().unwrap();
-                audit::log(
-                    "gui",
-                    c.action,
-                    &c.target,
-                    "cancelled",
-                    "user cancelled at prompt",
-                );
-                self.set_status(t("Cancelled", "已取消").to_string(), false);
+                self.cancel_confirm(c);
             }
             None => {}
         }
     }
+}
+
+/// Draw the confirm dialog body; `close` gets `Some(true)` on confirm, `Some(false)` on cancel.
+fn confirm_ui(ctx: &egui::Context, c: &mut ConfirmState, close: &mut Option<bool>) {
+    egui::Window::new(t("Confirm", "确认操作"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.label(&c.message);
+            ui.add_space(6.0);
+            match &c.req {
+                Requirement::Simple => {
+                    ui.horizontal(|ui| {
+                        if ui.button(t("Confirm", "确认")).clicked() {
+                            *close = Some(true);
+                        }
+                        if ui.button(t("Cancel", "取消")).clicked() {
+                            *close = Some(false);
+                        }
+                    });
+                }
+                Requirement::Typed(tok) => {
+                    ui.colored_label(
+                        Color32::from_rgb(0xff, 0x95, 0x00),
+                        format!("{}:", t("Type this token to confirm", "请输入确认词以继续")),
+                    );
+                    ui.label(RichText::new(format!("[{tok}]")).strong().monospace());
+                    ui.add(egui::TextEdit::singleline(&mut c.input).desired_width(260.0));
+                    let ok = c.input == *tok;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(ok, egui::Button::new(t("Confirm", "确认")))
+                            .clicked()
+                        {
+                            *close = Some(true);
+                        }
+                        if ui.button(t("Cancel", "取消")).clicked() {
+                            *close = Some(false);
+                        }
+                    });
+                }
+                Requirement::None => {
+                    if ui.button(t("OK", "好")).clicked() {
+                        *close = Some(true);
+                    }
+                }
+            }
+        });
+}
+
+/// Is the stress plugin currently running? State text is localized, so accept both.
+fn stress_running(view: Option<&View>) -> bool {
+    let Some(v) = view else {
+        return false;
+    };
+    v.sections
+        .iter()
+        .flat_map(|s| s.rows.iter())
+        .find(|r| r.label == "State" || r.label == "状态")
+        .map(|r| {
+            let val = r.value.to_lowercase();
+            val.starts_with("running") || val.contains("运行中")
+        })
+        .unwrap_or(false)
+}
+
+/// Draw one plugin window's content.
+fn plugin_ui(
+    ui: &mut egui::Ui,
+    w: &mut PluginWindow,
+    installed: bool,
+    refresh_ms: u64,
+    tx: &Sender<Cmd>,
+    actions: &mut Vec<WinAction>,
+) {
+    let plugin_id = w.id.clone();
+    ui.horizontal(|ui| {
+        let title = w
+            .view
+            .as_ref()
+            .map(|v| v.title.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| plugin_id.clone());
+        ui.heading(title);
+        if plugin_id != "stress-test" {
+            ui.separator();
+            let mut ms = refresh_ms;
+            egui::ComboBox::from_id_salt("refresh_ms")
+                .selected_text(format!("{:.1}s", ms as f64 / 1000.0))
+                .show_ui(ui, |ui| {
+                    for v in [500u64, 1000, 2000, 5000] {
+                        ui.selectable_value(&mut ms, v, format!("{:.1}s", v as f64 / 1000.0));
+                    }
+                });
+            if ms != refresh_ms {
+                actions.push(WinAction::RefreshMs(ms));
+            }
+            ui.label(t("refresh", "刷新间隔"));
+            if ui
+                .button(if w.paused {
+                    t("Resume", "继续")
+                } else {
+                    t("Pause", "暂停")
+                })
+                .clicked()
+            {
+                actions.push(WinAction::Pause(!w.paused));
+            }
+            if ui.button(t("Refresh now", "立即刷新")).clicked() && !w.paused {
+                let _ = tx;
+                actions.push(WinAction::RefreshNow);
+            }
+        }
+    });
+    ui.separator();
+    if !installed {
+        ui.label(format!(
+            "{} '{}' {}",
+            t("Plugin", "插件"),
+            plugin_id,
+            t("is not installed.", "未安装。")
+        ));
+        if ui
+            .button(format!(
+                "{} {} {}",
+                t("Install", "从索引安装"),
+                plugin_id,
+                t("from index", "")
+            ))
+            .clicked()
+        {
+            actions.push(WinAction::RequestIndex);
+            actions.push(WinAction::InstallPlugin(plugin_id.clone()));
+        }
+        actions.push(WinAction::RequestIndex);
+        return;
+    }
+    if plugin_id == "stress-test" {
+        stress_bar_ui(ui, w, actions);
+        ui.separator();
+    }
+    if let Some(err) = w.error.clone() {
+        ui.colored_label(Color32::from_rgb(0xff, 0x45, 0x3a), err);
+        return;
+    }
+    let Some(view) = w.view.clone() else {
+        ui.label(RichText::new(t("Collecting…", "正在采集…")).weak());
+        return;
+    };
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for sec in &view.sections {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(
+                        RichText::new(&sec.title)
+                            .strong()
+                            .size(18.0)
+                            .color(Color32::from_rgb(0xff, 0x95, 0x00)),
+                    );
+                    egui::Grid::new(format!("grid-{}", sec.title))
+                        .num_columns(2)
+                        .spacing([24.0, 5.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for row in &sec.rows {
+                                ui.label(
+                                    RichText::new(&row.label)
+                                        .color(Color32::from_rgb(0x34, 0xc7, 0x59)),
+                                );
+                                ui.vertical(|ui| {
+                                    ui.label(&row.value);
+                                    if !row.note.is_empty() {
+                                        ui.label(RichText::new(&row.note).weak().size(13.0));
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                            for m in &sec.meters {
+                                ui.label(
+                                    RichText::new(&m.label)
+                                        .color(Color32::from_rgb(0x34, 0xc7, 0x59)),
+                                );
+                                ui.horizontal(|ui| {
+                                    let frac = m.fraction();
+                                    let col = if frac > 0.9 {
+                                        Color32::from_rgb(0xff, 0x2d, 0x55)
+                                    } else if frac > 0.75 {
+                                        Color32::from_rgb(0xff, 0x95, 0x00)
+                                    } else {
+                                        Color32::from_rgb(0x34, 0xc7, 0x59)
+                                    };
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(260.0, 16.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        3.0,
+                                        Color32::from_rgb(40, 40, 50),
+                                    );
+                                    let mut fill = rect;
+                                    fill.set_width(rect.width() * frac);
+                                    ui.painter().rect_filled(fill, 3.0, col);
+                                    ui.label(m.default_text());
+                                });
+                                ui.end_row();
+                            }
+                        });
+                });
+                ui.add_space(6.0);
+            }
+            for ch in &view.charts {
+                draw_chart(ui, ch);
+                ui.add_space(6.0);
+            }
+        });
+}
+
+fn stress_bar_ui(ui: &mut egui::Ui, w: &mut PluginWindow, actions: &mut Vec<WinAction>) {
+    let running = stress_running(w.view.as_ref());
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.label(RichText::new(t("Load targets", "加压目标")).strong());
+        ui.horizontal(|ui| {
+            for (id, label) in [
+                ("cpu", "CPU"),
+                ("gpu", "GPU"),
+                ("disk", t("Disk", "磁盘")),
+                ("mem", t("Memory", "内存")),
+            ] {
+                let mut on = w.stress_targets.iter().any(|x| x == id);
+                if ui.checkbox(&mut on, label).changed() {
+                    if on {
+                        if !w.stress_targets.iter().any(|x| x == id) {
+                            w.stress_targets.push(id.to_string());
+                        }
+                    } else {
+                        w.stress_targets.retain(|x| x != id);
+                    }
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(t("Intensity", "强度"));
+            ui.add(egui::Slider::new(&mut w.stress_intensity, 10..=100).suffix("%"));
+            ui.separator();
+            ui.label(t("Duration", "时长"));
+            for (secs, label) in [
+                (30u64, "30s".to_string()),
+                (60, "60s".to_string()),
+                (120, "120s".to_string()),
+                (300, "300s".to_string()),
+                (0, t("unlimited", "不限").to_string()),
+            ] {
+                ui.selectable_value(&mut w.stress_duration, secs, label);
+            }
+        });
+        ui.horizontal(|ui| {
+            let can_start = !w.stress_targets.is_empty() && !running;
+            if ui
+                .add_enabled(
+                    can_start,
+                    egui::Button::new(t("Start stress test", "开始压力测试")),
+                )
+                .clicked()
+            {
+                actions.push(WinAction::StressStart {
+                    targets: w.stress_targets.clone(),
+                    intensity: w.stress_intensity,
+                    duration_s: w.stress_duration,
+                });
+            }
+            if ui
+                .add_enabled(running, egui::Button::new(t("Stop", "停止")))
+                .clicked()
+            {
+                actions.push(WinAction::StressStop);
+            }
+            if w.stress_targets.is_empty() {
+                ui.label(
+                    RichText::new(t("pick at least one target", "请至少勾选一项"))
+                        .color(Color32::from_rgb(0xff, 0x95, 0x00)),
+                );
+            }
+        });
+    });
 }
 
 fn parse_hex_color(s: &str, fallback: Color32) -> Color32 {
@@ -1064,7 +1246,7 @@ fn draw_chart(ui: &mut egui::Ui, chart: &Chart) {
             ui.label(
                 RichText::new(&chart.title)
                     .strong()
-                    .size(15.0)
+                    .size(18.0)
                     .color(Color32::from_rgb(0xff, 0x95, 0x00)),
             );
             if !chart.unit.is_empty() {
@@ -1079,7 +1261,7 @@ fn draw_chart(ui: &mut egui::Ui, chart: &Chart) {
                     } else {
                         format!("● {}", s.name)
                     };
-                    ui.label(RichText::new(text).color(col).size(12.0));
+                    ui.label(RichText::new(text).color(col).size(14.0));
                 }
             });
         });
@@ -1102,8 +1284,8 @@ fn draw_chart(ui: &mut egui::Ui, chart: &Chart) {
             hi += pad;
         }
         let span = hi - lo;
-        let width = ui.available_width().clamp(240.0, 760.0);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 130.0), egui::Sense::hover());
+        let width = ui.available_width().clamp(300.0, 900.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 160.0), egui::Sense::hover());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 4.0, Color32::from_rgb(24, 26, 32));
         for i in 0..=2 {
@@ -1118,14 +1300,14 @@ fn draw_chart(ui: &mut egui::Ui, chart: &Chart) {
             egui::pos2(rect.left() + 4.0, rect.top() + 8.0),
             egui::Align2::LEFT_CENTER,
             format!("{hi:.1}"),
-            FontId::monospace(10.0),
+            FontId::monospace(12.0),
             Color32::from_rgb(120, 126, 140),
         );
         p.text(
             egui::pos2(rect.left() + 4.0, rect.bottom() - 8.0),
             egui::Align2::LEFT_CENTER,
             format!("{lo:.1}"),
-            FontId::monospace(10.0),
+            FontId::monospace(12.0),
             Color32::from_rgb(120, 126, 140),
         );
         let n = chart
@@ -1168,14 +1350,14 @@ impl eframe::App for App {
         self.tick(ctx);
         self.top_bar(ctx);
         self.bottom_bar(ctx);
-        egui::CentralPanel::default().show(ctx, |ui| match self.page.clone() {
-            Page::Plugin(_) => self.view_page(ui),
+        egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Plugins => self.plugins_page(ui),
             Page::Update => self.update_page(ui),
             Page::Logs => self.logs_page(ui),
             Page::About => self.about_page(ui),
         });
-        self.confirm_modal(ctx);
         self.restart_modal(ctx);
+        self.confirm_main_modal(ctx);
+        self.plugin_windows(ctx);
     }
 }
