@@ -32,6 +32,12 @@ for id in "${PLUGIN_IDS[@]}"; do
 done
 cp README.md "$STAGE/README.md"
 cp LICENSE "$STAGE/LICENSE"
+cp -r docs "$STAGE/docs"
+for id in "${PLUGIN_IDS[@]}"; do
+  mkdir -p "$STAGE/plugins/$id" "$STAGE/docs/plugins/$id"
+  cp "plugins/$id/README.md" "$STAGE/plugins/$id/README.md"
+  cp "plugins/$id/README.md" "$STAGE/docs/plugins/$id/README.md"
+done
 
 # ---- tar.gz ----
 tar -C "$ROOT/target/package/linux" -czf "$OUT/linux/rainbow-super-tool-$VER-linux-x64.tar.gz" \
@@ -54,6 +60,11 @@ done
 cp packaging/linux/rainbow-super-tool.desktop "$DEB/usr/share/applications/"
 cp assets/branding/rainbow-256.png "$DEB/usr/share/icons/hicolor/256x256/apps/rainbow-super-tool.png"
 cp README.md LICENSE "$DEB/usr/share/doc/rainbow-super-tool/"
+cp -r docs "$DEB/usr/share/doc/rainbow-super-tool/docs"
+for id in "${PLUGIN_IDS[@]}"; do
+  mkdir -p "$DEB/usr/share/doc/rainbow-super-tool/plugins/$id"
+  cp "plugins/$id/README.md" "$DEB/usr/share/doc/rainbow-super-tool/plugins/$id/README.md"
+done
 
 INSTALL_KB=$(du -sk "$DEB/usr" | cut -f1)
 cat > "$DEB/DEBIAN/control" <<EOF

@@ -2549,7 +2549,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rainbow-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "crossterm",
  "rainbow-core",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "rainbow-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "semver",
  "serde",
@@ -2572,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "rainbow-gui"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ab_glyph",
  "eframe",
@@ -2583,7 +2583,7 @@ dependencies = [
 
 [[package]]
 name = "rainbow-plugin-stress-test"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rainbow-core",
  "serde",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "rainbow-plugin-system-info"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libc",
  "rainbow-core",

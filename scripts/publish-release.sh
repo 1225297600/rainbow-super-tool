@@ -46,15 +46,19 @@ import sys
 v = sys.argv[1]
 print(f"""## Rainbow Super Tool v{v}
 
-- GUI (egui) + CLI `rbt` (menuconfig-style TUI), Linux .deb / tar.gz and Windows NSIS installer / portable zip
-- Plugin host (external processes, stdio JSON-RPC); default plugins: System Info (hardware / resources / GPU / OS / network, live refresh) and Stress Test (CPU / GPU / disk / memory load, intensity + duration, live usage / temperature / disk throughput / OS latency curves)
-- GPU info in System Info (nvidia-smi / sysfs / WMI); `rbt plugin action` for scripting plugin actions
-- Operation log, typed confirmation for destructive operations (start stress test = simple confirm), Update page + `rbt update` commands
-- v0.2.1: System Info is opened from the Plugins page (no standalone tab), Stress Test page has fixed 1 s sampling without refresh controls, uninstalling a plugin prompts to restart the program
+**彩虹超级工具箱**：硬件体检、压力测试、插件扩展，图形界面 + 命令行双形态。
 
-### Install
-- Linux: `sudo apt install ./rainbow-super-tool_{v}_amd64.deb` (CLI: `rbt`, GUI: `rainbow-super-tool`)
-- Windows: run `rainbow-super-tool_{v}-win-x64-setup.exe` (unsigned GNU build)""")
+### 功能亮点
+- **系统信息**：架构 / CPU 型号与大小核 / 频率缓存 / 主板 BIOS、CPU·内存·磁盘·温度实时用量、GPU（型号 / 驱动 / 显存 / 占用 / 温度）、系统版本、网卡 MAC/IP/收发速率
+- **压力测试**：任选 CPU / GPU / 磁盘 / 内存加压，强度 10–100%、时长可调，实时曲线显示用量、温度、磁盘吞吐、OS 延迟
+- **插件化**：默认附带上面两个插件，更多插件可在「插件」页或 `rbt plugin install` 按需安装；卸载后提示重启
+- **操作保护**：卸载插件需输入插件 id，应用更新需输入 INSTALL，启动压测需二次确认；全程操作日志
+- **更新**：GUI 更新页与 `rbt update check / download`；应用更新为预留流程
+- 文档：README 增加界面截图与插件索引，插件详细介绍见 plugins/<id>/README.md
+
+### 安装
+- Linux：`sudo apt install ./rainbow-super-tool_{v}_amd64.deb`（命令行 `rbt`，图形界面 `rainbow-super-tool`）；便携版 `rainbow-super-tool-{v}-linux-x64.tar.gz`
+- Windows：运行 `rainbow-super-tool-{v}-win-x64-setup.exe`（未签名 GNU 构建，首次运行可能提示未知发布者）；便携版 `rainbow-super-tool-{v}-win-x64.zip`""")
 PY
 )"
   BODY="$(python3 -c 'import json,sys; print(json.dumps({"tag_name": sys.argv[1], "name": "Rainbow Super Tool " + sys.argv[1], "body": sys.stdin.read(), "draft": False, "prerelease": False}))' "$TAG" <<<"$NOTES")"

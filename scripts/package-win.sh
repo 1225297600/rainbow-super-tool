@@ -34,6 +34,11 @@ for id in "${PLUGIN_IDS[@]}"; do
 done
 cp README.md "$STAGE/README.md"
 cp LICENSE "$STAGE/LICENSE"
+cp -r docs "$STAGE/docs"
+for id in "${PLUGIN_IDS[@]}"; do
+  mkdir -p "$STAGE/plugins/$id"
+  cp "plugins/$id/README.md" "$STAGE/plugins/$id/README.md"
+done
 
 # ---- portable zip ----
 ZIP="$OUT/win/rainbow-super-tool-$VER-win-x64.zip"

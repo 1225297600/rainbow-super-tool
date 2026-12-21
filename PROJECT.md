@@ -14,6 +14,7 @@
 4. Logo 只在特殊位置出现：`rbt version`/`about`、CLI TUI About 页、GUI About 页、Windows NSIS 安装完成页。系统信息等功能页不显示 logo。唯一来源 `scripts/gen-logo.py` → `assets/branding/*`。
 5. 破坏性操作必须二次确认，策略表唯一源 `crates/rainbow-core/src/confirm.rs`；带确认词的操作（uninstall=插件 id、update.install=INSTALL、cache.purge=PURGE、config.reset=RESET）裸 `--yes` 不通过。
 6. 审计日志 JSONL 落 `<data>/logs/audit-YYYY-MM-DD.jsonl`，GUI 底部面板、日志页、`rbt log` 读同一份。
+7. 文档分工：根 `README.md` 只做产品介绍（功能、截图、安装、用法、FAQ），**不写「方案 A/B」、JSON-RPC/协议、品牌/logo 生成脚本等内部设计**——那些只进 `PROJECT.md`；每个插件在自己目录下有 `README.md` 做详细介绍（功能、截图、参数、FAQ），主 README 的功能表链接到它们；截图放 `docs/images/`（打包时随 README 进安装包）。
 
 ## 路径
 
