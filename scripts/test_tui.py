@@ -7,28 +7,36 @@ Prints PASS/FAIL per check and exits non-zero if any check failed.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
+import unicodedata
 import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from testlib import (  # noqa: E402
     BIN_CLI,
     BUNDLED,
+    PACKAGES,
     ROOT,
     MockServer,
     TuiSession,
     closed_port,
     clean_env,
+    install_plugin_file,
     sha256_bytes,
     wait_until,
 )
 
 RESULTS: list[tuple[bool, str, str]] = []
+# Main menu layout: 1..4 features, then basic settings starting at index 4.
+MAIN_PLUGINS = 4
+MAIN_UPDATE = 5
 
 
 def check(ok: bool, name: str, detail: str = ""):
@@ -47,18 +55,37 @@ def run_cli(args: list[str], data_dir: Path, env: dict[str, str] | None = None, 
     return p, time.time() - t0
 
 
+def display_width(s: str) -> int:
+    """Terminal cell width (CJK/fullwidth = 2 cells, like the TUI assumes)."""
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+
+
 def fresh_dir(tag: str) -> Path:
     d = Path(tempfile.mkdtemp(prefix=f"rbt-test-{tag}-"))
     return d
 
 
 def seed(data_dir: Path):
+    """First run: seeds only the bundled default plugin (system-info)."""
     run_cli(["plugin", "list"], data_dir)
+
+
+def dt_fixture(root: Path) -> Path:
+    """Live device-tree directory fixture (used through RBST_DT_DIR)."""
+    dt = root / "dt"
+    (dt / "node@0").mkdir(parents=True)
+    (dt / "model").write_bytes(b"test,board\x00")
+    (dt / "compatible").write_bytes(b"acme,testboard\x00")
+    (dt / "node@0" / "status").write_bytes(b"okay\x00")
+    return dt
 
 
 def test_restart_hint_and_index_install(srv: MockServer):
     data = fresh_dir("index")
     seed(data)
+    plist, _ = run_cli(["plugin", "list"], data)
+    check("system-info" in plist.stdout and "stress-test" not in plist.stdout,
+          "only system-info is bundled as default plugin", plist.stdout)
     p, _ = run_cli(["plugin", "uninstall", "system-info", "--confirm", "system-info"], data)
     check(p.returncode == 0 and "restart" in p.stdout.lower(), "cli uninstall prints restart hint", p.stdout + p.stderr)
     check(not (data / "plugins" / "system-info").exists(), "system-info removed from disk")
@@ -66,20 +93,20 @@ def test_restart_hint_and_index_install(srv: MockServer):
     tui = TuiSession(data, {"RBST_INDEX_URL": f"{srv.base}/plugins-index.json"})
     try:
         check(tui.wait_frame(r"Main Menu"), "TUI main menu renders")
-        tui.down(2)
+        tui.down(MAIN_PLUGINS)
         tui.enter()
         check(tui.wait_frame(r"Plugins"), "TUI plugins page opens")
-        # installed list has only stress-test after the uninstall -> sel 1 = index page
-        tui.down()
+        # no plugins installed after the uninstall -> row 0 is "install from index"
         tui.enter()
-        ok = tui.wait_frame(r"Install plugin from index(?=.*stress-test)(?=.*system-info).*Enter Select", 10)
-        check(ok, "index page loads both plugins")
+        ok = tui.wait_frame(r"Install plugin from index(?=.*stress-test)(?=.*system-info)", 10)
+        check(ok, "index page loads plugins")
         frame = tui.frame()
-        # The index lists linux + windows entries; TUI must show only this platform's
-        # (1 row per plugin) and selection must line up with what is rendered.
-        n_stress = len(re.findall(r"stress-test", frame))
-        n_sys = len(re.findall(r"system-info", frame))
-        check(n_stress == 1 and n_sys == 1, "index lists one row per plugin (platform filtered)", f"stress={n_stress} sysinfo={n_sys}")
+        # The index lists linux-x64 + linux-arm64 entries; TUI must show only this
+        # platform's (1 row per plugin) and selection must line up with the rows.
+        rows = re.findall(r"(stress-test|system-info|device-tree|boot-log)\s+9\.9\.9", frame)
+        check(sorted(rows) == sorted(["stress-test", "system-info", "device-tree", "boot-log"]),
+              "index lists one row per plugin (platform filtered)", str(rows))
+        check("linux-arm64" not in frame, "other platform entries are hidden")
 
         # Down must land on system-info (2nd row) -> Enter opens confirm for system-info
         tui.down()
@@ -108,7 +135,7 @@ def test_update_check_and_download(srv: MockServer):
     frames_seen: list[str] = []
     try:
         tui.wait_frame(r"Main Menu")
-        tui.down(3)
+        tui.down(MAIN_UPDATE)
         tui.enter()
         check(tui.wait_frame(r"Update"), "TUI update page opens")
         tui.enter()  # Check for updates (async)
@@ -142,6 +169,7 @@ def test_update_check_and_download(srv: MockServer):
 def test_stress_zh_start_stop(srv: MockServer):
     data = fresh_dir("stress")
     seed(data)
+    install_plugin_file(data, "stress-test")
     tui = TuiSession(data, {"RBST_LANG": "zh"})
     try:
         check(tui.wait_frame(r"主菜单"), "TUI renders Chinese main menu with RBST_LANG=zh")
@@ -161,6 +189,78 @@ def test_stress_zh_start_stop(srv: MockServer):
     finally:
         tui.quit()
         shutil.rmtree(data, ignore_errors=True)
+
+
+def test_narrow_terminal_layout(srv: MockServer):
+    """Every frame must fit the terminal: exact row count, no line wider than
+    the terminal (CJK = 2 cells). Long lines used to wrap in real terminals,
+    scroll the screen and corrupt frames (e.g. plugin view 'disappearing')."""
+    data = fresh_dir("narrow")
+    seed(data)
+    install_plugin_file(data, "stress-test")
+    for rows, cols in [(22, 84), (14, 60)]:
+        tui = TuiSession(data, rows=rows, cols=cols)
+        try:
+            def fits(tag: str) -> bool:
+                lines = tui.frame().splitlines()
+                overflow = [l for l in lines if display_width(l) > cols]
+                ok = len(lines) == rows and not overflow
+                check(ok, f"{cols}x{rows} frame fits terminal ({tag})", f"lines={len(lines)} overflow={[display_width(l) for l in overflow][:3]}")
+                return ok
+
+            tui.wait_frame(r"Main Menu")
+            time.sleep(0.3)
+            fits("main")
+            tui.down(MAIN_PLUGINS)
+            tui.enter()
+            tui.wait_frame(r"Plugins")
+            for step in range(4):
+                tui.down()
+                time.sleep(0.15)
+                fits(f"plugins sel {step}")
+            # walk back to the first installed plugin (sorted: stress-test, system-info)
+            for _ in range(4):
+                tui.send("\x1b[A")
+                time.sleep(0.1)
+            tui.enter()
+            ok = tui.wait_frame(r"Stress Test \(live\)", 8)
+            check(ok, f"{cols}x{rows} plugin view opens with its own title")
+            time.sleep(1.5)
+            check(bool(re.search(r"Stress Test \(live\)", tui.frame())), f"{cols}x{rows} plugin view stays open (does not disappear)")
+            fits("stress view")
+        finally:
+            tui.quit()
+    shutil.rmtree(data, ignore_errors=True)
+
+
+def test_main_menu_numbering_and_grouping(srv: MockServer):
+    """4 features numbered 1.-4. under Features, kept apart from Basic settings."""
+    data = fresh_dir("menu")
+    seed(data)
+    tui = TuiSession(data, rows=26, cols=110)
+    try:
+        check(tui.wait_frame(r"Main Menu"), "TUI main menu opens")
+        f = tui.frame()
+        for label in ["1. System Info", "2. Stress Test", "3. Device Tree", "4. Boot History"]:
+            check(label in f, f"features numbered: {label}", f[:500])
+        check("── Features" in f and "── Basic settings" in f, "features / basic settings headings", f[:500])
+        tail = f.split("Basic settings", 1)[1]
+        check(not re.search(r"\b[0-9]+\. ", tail), "basic settings entries are not numbered", tail[:300])
+        check(f.index("1. System Info") < f.index("Basic settings") < f.index("Plugins"), "features listed before / apart from basic settings")
+        numbered = re.findall(r"(?m)^\s*(?:❯ )?(\d+)\. \S", f)
+        check(numbered == ["1", "2", "3", "4"], "only the four features are numbered", str(numbered))
+    finally:
+        tui.kill()
+    tui = TuiSession(data, {"RBST_LANG": "zh"}, rows=26, cols=110)
+    try:
+        check(tui.wait_frame(r"主菜单"), "TUI Chinese main menu opens")
+        f = tui.frame()
+        for label in ["1. 系统信息", "2. 压力测试", "3. 设备树", "4. 启动记录"]:
+            check(label in f, f"Chinese features numbered: {label}", f[:500])
+        check("── 功能" in f and "── 基本设置" in f, "Chinese headings", f[:500])
+    finally:
+        tui.kill()
+    shutil.rmtree(data, ignore_errors=True)
 
 
 def test_language_persistence(srv: MockServer):
@@ -186,10 +286,133 @@ def test_language_persistence(srv: MockServer):
     shutil.rmtree(data, ignore_errors=True)
 
 
+def test_install_from_file_and_security(srv: MockServer):
+    data = fresh_dir("fileinstall")
+    seed(data)
+    tui = TuiSession(data)
+    try:
+        tui.wait_frame(r"Main Menu")
+        tui.down(MAIN_PLUGINS)
+        tui.enter()
+        tui.wait_frame(r"Plugins")
+        # items: [system-info] [index] [install from file] [uninstall] [back]
+        tui.down(2)
+        tui.enter()
+        check(tui.wait_frame(r"Install plugin from file"), "install-from-file page opens")
+        tui.send(str(PACKAGES / "stress-test-host.rbtp"))
+        time.sleep(0.2)
+        tui.enter()
+        ok = tui.wait_frame(r"Installed stress-test", 10)
+        check(ok, "TUI installs plugin from a local .rbtp file", tui.frame()[-400:])
+        check((data / "plugins" / "stress-test" / "bin").exists(), "stress-test files extracted from file install")
+        check("stress-test" in tui.frame(), "plugins page lists newly installed stress-test")
+    finally:
+        tui.quit()
+
+    # CLI install-file: bad packages rejected, nothing extracted
+    bad = fresh_dir("badpkg")
+    zip_path = bad / "evil.rbtp"
+    with zipfile.ZipFile(zip_path, "w") as z:
+        z.writestr("plugin.toml", 'id = "evil"\nname = "Evil"\nversion = "1"\nprotocol = 2\nexec = "bin/x"\n')
+        z.writestr("../evil.txt", "x")
+    p, _ = run_cli(["plugin", "install-file", str(zip_path), "--yes"], data)
+    msg = (p.stderr + p.stdout).lower()
+    check(p.returncode != 0 and ("unsafe" in msg or "unexpected" in msg), "path-traversal package rejected", msg[-300:])
+    check(not (data / "plugins" / "evil").exists(), "rejected package leaves no files")
+
+    old = fresh_dir("oldpkg")
+    old_zip = old / "old.rbtp"
+    with zipfile.ZipFile(old_zip, "w") as z:
+        z.writestr("plugin.toml", 'id = "old-plugin"\nname = "Old"\nversion = "0.1.0"\nprotocol = 1\nexec = "bin/old"\n')
+        z.writestr("bin/old", "#!/bin/sh\n")
+    p, _ = run_cli(["plugin", "install-file", str(old_zip), "--yes"], data)
+    check(p.returncode != 0 and "protocol" in (p.stderr + p.stdout).lower(), "old protocol 1 package rejected (incompatible)", p.stderr[-300:])
+
+    # legacy protocol-1 plugin directory is ignored + reported as incompatible
+    legacy = data / "plugins" / "legacy-plugin"
+    (legacy / "bin").mkdir(parents=True)
+    (legacy / "plugin.toml").write_text('id = "legacy-plugin"\nname = "Legacy"\nversion = "0.3.0"\nprotocol = 1\nexec = "bin/legacy"\n')
+    (legacy / "bin" / "legacy").write_text("#!/bin/sh\n")
+    pl, _ = run_cli(["plugin", "list", "--json"], data)
+    check("legacy-plugin" not in pl.stdout, "incompatible legacy plugin not listed as installed")
+    shutil.rmtree(bad, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
+    shutil.rmtree(data, ignore_errors=True)
+
+
+def test_device_tree_view_and_export(srv: MockServer):
+    data = fresh_dir("dtree")
+    seed(data)
+    install_plugin_file(data, "device-tree")
+    fixture_root = fresh_dir("dtfix")
+    dt = dt_fixture(fixture_root)
+    env = {"RBST_DT_DIR": str(dt)}
+    tui = TuiSession(data, env)
+    try:
+        tui.wait_frame(r"Main Menu")
+        tui.down(2)
+        tui.enter()
+        ok = tui.wait_frame(r"Device Tree \(DTS\) \(live\)", 8)
+        check(ok, "device-tree view opens from main menu")
+        frame = tui.frame()
+        check("test,board" in frame and "node@0" in frame, "device tree model + top-level node shown", frame[:600])
+        check("[E] Export DTS" in frame, "export action shown in view", frame[:500])
+        tui.send("e")
+        ok = tui.wait_frame(r"Exported DTS to", 8)
+        check(ok, "pressing E exports the DTS", tui.frame()[-400:])
+        exports = list((data / "exports").glob("*.dts"))
+        check(len(exports) == 1, "exported .dts file created under data/exports", str(list((data / "exports").glob('*'))))
+        if exports:
+            text = exports[0].read_text()
+            check('/dts-v1/;' in text and 'model = "test,board";' in text and 'node@0 {' in text and 'status = "okay";' in text,
+                  "exported DTS contains the tree", text[:300])
+    finally:
+        tui.quit()
+
+    out = data / "explicit.dts"
+    p, _ = run_cli(["plugin", "action", "device-tree", "export", "--arg", json.dumps({"path": str(out)})], data, env)
+    check(p.returncode == 0 and out.exists(), "CLI action device-tree export writes to explicit path", p.stderr[-300:])
+    if out.exists():
+        check('compatible = "acme,testboard";' in out.read_text(), "CLI exported DTS has compatible property")
+    shutil.rmtree(fixture_root, ignore_errors=True)
+    shutil.rmtree(data, ignore_errors=True)
+
+
+def test_boot_log_view(srv: MockServer):
+    """Real journalctl on the host: list boots, enter one, read logs, go back."""
+    if shutil.which("journalctl") is None:
+        check(True, "SKIP boot-log TUI test: journalctl not installed")
+        return
+    data = fresh_dir("bootlog")
+    seed(data)
+    install_plugin_file(data, "boot-log")
+    tui = TuiSession(data, {"RBST_LANG": "en"})
+    try:
+        tui.wait_frame(r"Main Menu")
+        tui.down(3)
+        tui.enter()
+        ok = tui.wait_frame(r"Boot History \(journalctl\) \(live\)", 8)
+        check(ok, "boot-log view opens from main menu")
+        ok = tui.wait_frame(r"boot\s+0(?s:.*)(→|Refresh boot list)", 8)
+        frame = tui.frame()
+        check(ok and "[F] Refresh boot list" in frame, "boot list shows entries + refresh action", frame[:600])
+        check(bool(re.search(r"boot\s+-?\d+.*(CST|UTC|→)", frame)), "boot rows carry start/end times", frame[:500])
+        tui.enter()  # select first boot (current)
+        ok = tui.wait_frame(r"Back to boot list(?s:.*)(Boot ID|Lines)", 15)
+        frame = tui.frame()
+        check(ok, "Enter on a boot opens its journal log view", frame[:600])
+        check("[B] Back to boot list" in frame and "[E] Errors only" in frame, "log view exposes back + errors actions", frame[:600])
+        tui.send("b")
+        ok = tui.wait_frame(r"Refresh boot list", 8)
+        check(ok, "'b' returns to the boot list")
+    finally:
+        tui.quit()
+    shutil.rmtree(data, ignore_errors=True)
+
+
 def test_network_paths(srv: MockServer):
     data = fresh_dir("net")
     seed(data)
-    # connection refused -> quick, actionable error with proxy hint
     p, dt = run_cli(
         ["update", "check"],
         data,
@@ -201,30 +424,23 @@ def test_network_paths(srv: MockServer):
     check(dt < 12, "unreachable feed fails fast (<12s)", f"{dt:.1f}s")
     check("hint" in msg and "proxy" in msg, "unreachable feed error carries proxy hint", msg[-300:])
 
-    # slow feed: must wait for response instead of failing early
     p, dt = run_cli(["update", "check"], data, {"RBST_UPDATE_URL": f"{srv.base}/slow-update.json"})
     check(p.returncode == 0 and "9.9.9" in p.stdout and dt >= srv.slow_delay * 0.8,
           "slow feed waits and succeeds", f"dt={dt:.1f}s out={p.stdout[:120]}")
 
-    # bad sha for update -> rejected, nothing written
     p, _ = run_cli(["update", "download", "--yes"], data, {"RBST_UPDATE_URL": f"{srv.base}/update-badsha.json"})
     check(p.returncode != 0 and "sha256 mismatch" in (p.stderr + p.stdout).lower(), "update sha256 mismatch rejected", p.stderr[-200:])
     check(not (data / "cache" / "downloads" / "fake-bad.deb").exists(), "rejected download not kept")
 
-    # CLI progress output (non-tty -> 10% steps)
     p, _ = run_cli(["update", "download", "--yes"], data, {"RBST_UPDATE_URL": f"{srv.base}/update.json"})
     check(p.returncode == 0 and "%" in p.stdout and "downloaded" in p.stdout.lower(), "cli update download prints progress", p.stdout[-200:])
 
-    # plugin install: bad sha rejected
     data2 = fresh_dir("net-plug")
-    run_cli(["plugin", "uninstall", "system-info", "--confirm", "system-info"], data2) if False else None
     seed(data2)
-    p, _ = run_cli(["plugin", "install", "system-info", "--yes"], data2, {"RBST_INDEX_URL": f"{srv.base}/badsha-index.json"})
+    p, _ = run_cli(["plugin", "install", "stress-test", "--yes"], data2, {"RBST_INDEX_URL": f"{srv.base}/badsha-index.json"})
     check(p.returncode != 0 and "sha256 mismatch" in (p.stderr + p.stdout).lower(), "plugin install bad sha rejected", p.stderr[-200:])
-    # already installed -> uninstall then good install via CLI index
-    run_cli(["plugin", "uninstall", "system-info", "--confirm", "system-info"], data2)
-    p, _ = run_cli(["plugin", "install", "system-info", "--yes"], data2, {"RBST_INDEX_URL": f"{srv.base}/plugins-index.json"})
-    check(p.returncode == 0 and (data2 / "plugins" / "system-info").exists(), "plugin install via CLI index succeeds", p.stderr[-200:])
+    p, _ = run_cli(["plugin", "install", "stress-test", "--yes"], data2, {"RBST_INDEX_URL": f"{srv.base}/plugins-index.json"})
+    check(p.returncode == 0 and (data2 / "plugins" / "stress-test").exists(), "plugin install via CLI index succeeds", p.stderr[-200:])
     shutil.rmtree(data, ignore_errors=True)
     shutil.rmtree(data2, ignore_errors=True)
 
@@ -236,19 +452,28 @@ def main() -> int:
     if not (BUNDLED / "system-info-host.rbtp").exists():
         print("missing plugin packages in target/bundled; run scripts/package-plugin.sh first", file=sys.stderr)
         return 2
+    for pid in ["system-info", "stress-test", "device-tree", "boot-log"]:
+        if not (PACKAGES / f"{pid}-host.rbtp").exists():
+            print(f"missing plugin package {pid} in target/plugin-packages", file=sys.stderr)
+            return 2
     srv = MockServer()
     try:
         for fn in (
             test_restart_hint_and_index_install,
             test_update_check_and_download,
             test_stress_zh_start_stop,
+            test_narrow_terminal_layout,
+            test_main_menu_numbering_and_grouping,
             test_language_persistence,
+            test_install_from_file_and_security,
+            test_device_tree_view_and_export,
+            test_boot_log_view,
             test_network_paths,
         ):
             print(f"== {fn.__name__}")
             try:
                 fn(srv)
-            except Exception as e:  # keep going, report as failure
+            except Exception as e:
                 check(False, f"{fn.__name__} raised", repr(e))
     finally:
         srv.close()

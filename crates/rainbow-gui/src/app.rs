@@ -25,6 +25,7 @@ enum Page {
 
 enum Pending {
     InstallPlugin(String),
+    InstallPluginFile(String),
     UninstallPlugin(String),
     DownloadUpdate,
     ApplyUpdate,
@@ -52,6 +53,10 @@ struct PluginWindow {
     view: Option<View>,
     error: Option<String>,
     paused: bool,
+    /// Path / text input for generic plugin actions that declare `input`.
+    action_input: String,
+    /// Last generic action result message.
+    message: String,
     stress_targets: Vec<String>,
     stress_intensity: u32,
     stress_duration: u64,
@@ -64,6 +69,8 @@ impl PluginWindow {
             view: None,
             error: None,
             paused: false,
+            action_input: String::new(),
+            message: String::new(),
             stress_targets: vec!["cpu".into()],
             stress_intensity: 30,
             stress_duration: 60,
@@ -84,6 +91,10 @@ enum WinAction {
     StressStop,
     RequestIndex,
     InstallPlugin(String),
+    PluginAction {
+        name: String,
+        arg: serde_json::Value,
+    },
 }
 
 pub struct App {
@@ -103,6 +114,7 @@ pub struct App {
     update_progress: Option<(u64, Option<u64>)>,
     confirm: Option<ConfirmState>,
     refresh_ms: u64,
+    install_file_path: String,
     titled_zh: bool,
     restart_notice: Option<String>,
 }
@@ -122,6 +134,8 @@ impl App {
                 Some("about") => (Page::About, vec![]),
                 Some("stress") => (Page::Plugins, vec!["stress-test"]),
                 Some("sysinfo") | Some("system-info") => (Page::Plugins, vec!["system-info"]),
+                Some("device-tree") => (Page::Plugins, vec!["device-tree"]),
+                Some("boot-log") => (Page::Plugins, vec!["boot-log"]),
                 _ => (Page::Plugins, vec![]),
             };
         let windows: Vec<PluginWindow> = initial_plugins
@@ -148,6 +162,7 @@ impl App {
             update_progress: None,
             confirm: None,
             refresh_ms: s.refresh(),
+            install_file_path: String::new(),
             titled_zh: i18n::is_zh(),
             restart_notice: None,
         }
@@ -165,6 +180,12 @@ impl App {
                     if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
                         match r {
                             Ok(v) => {
+                                if w.action_input.is_empty() {
+                                    if let Some(a) = v.actions.iter().find(|a| !a.input.is_empty())
+                                    {
+                                        w.action_input = a.input.clone();
+                                    }
+                                }
                                 w.view = Some(v);
                                 w.error = None;
                             }
@@ -221,18 +242,42 @@ impl App {
                         )
                     ));
                 }
-                Msg::ActionResult { name, result } => match (name.as_str(), result) {
-                    ("start", Ok(_)) => self.set_status(
-                        t("Stress test started", "压力测试已启动").to_string(),
-                        false,
-                    ),
-                    ("stop", Ok(_)) => self.set_status(
-                        t("Stress test stopped", "压力测试已停止").to_string(),
-                        false,
-                    ),
-                    (_, Err(e)) => self.set_status(e, true),
-                    _ => {}
-                },
+                Msg::ActionResult { id, name, result } => {
+                    if id == "stress-test" && name == "start" {
+                        match result {
+                            Ok(_) => self.set_status(
+                                t("Stress test started", "压力测试已启动").to_string(),
+                                false,
+                            ),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    } else if id == "stress-test" && name == "stop" {
+                        match result {
+                            Ok(_) => self.set_status(
+                                t("Stress test stopped", "压力测试已停止").to_string(),
+                                false,
+                            ),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    } else if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                        match result {
+                            Ok(v) => {
+                                w.message = v
+                                    .get("message")
+                                    .and_then(|m| m.as_str())
+                                    .or_else(|| v.get("path").and_then(|m| m.as_str()))
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_default();
+                            }
+                            Err(e) => {
+                                w.message = e.clone();
+                                self.set_status(e, true);
+                            }
+                        }
+                    } else if let Err(e) = result {
+                        self.set_status(e, true);
+                    }
+                }
                 Msg::UpdateChecked(r) => self.update_state = Some(r),
                 Msg::UpdateProgress { done, total } => {
                     self.update_progress = Some((done, total));
@@ -305,6 +350,13 @@ impl App {
             Pending::InstallPlugin(id) => {
                 self.tx.send(Cmd::InstallPlugin(id)).ok();
                 self.set_status(t("Installing plugin…", "正在安装插件…").to_string(), false);
+            }
+            Pending::InstallPluginFile(path) => {
+                self.tx.send(Cmd::InstallPluginFile(path)).ok();
+                self.set_status(
+                    t("Installing plugin from file…", "正在从文件安装插件…").to_string(),
+                    false,
+                );
             }
             Pending::UninstallPlugin(id) => {
                 self.tx.send(Cmd::UninstallPlugin(id)).ok();
@@ -567,6 +619,15 @@ impl App {
                             })
                             .ok();
                     }
+                    WinAction::PluginAction { name, arg } => {
+                        self.tx
+                            .send(Cmd::PluginAction {
+                                id: w.id.clone(),
+                                name,
+                                arg,
+                            })
+                            .ok();
+                    }
                     WinAction::RequestIndex => self.request_index(),
                     WinAction::InstallPlugin(id) => {
                         let pid = id.clone();
@@ -619,6 +680,25 @@ impl App {
             .size(14.0),
         );
         ui.add_space(6.0);
+        let incompatible = manager::incompatible();
+        if !incompatible.is_empty() {
+            ui.colored_label(
+                Color32::from_rgb(0xff, 0x95, 0x00),
+                format!(
+                    "{}: {}{}",
+                    t(
+                        "Incompatible old plugins found — reinstall them from the index",
+                        "发现不兼容的旧插件，请从索引重新安装"
+                    ),
+                    incompatible
+                        .iter()
+                        .map(|(id, _)| id.clone())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    ""
+                ),
+            );
+        }
         ui.label(RichText::new(t("Installed", "已安装")).strong());
         if self.plugins.is_empty() {
             ui.label(t("No plugins installed.", "尚未安装任何插件。"));
@@ -661,6 +741,48 @@ impl App {
                 ui.label(RichText::new(p.dir.display().to_string()).weak().size(13.0));
             });
         }
+        ui.add_space(8.0);
+        ui.label(RichText::new(t("Install from file", "从文件安装")).strong());
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.install_file_path)
+                    .hint_text("/path/to/plugin.rbtp")
+                    .desired_width(520.0),
+            );
+            if ui.button(t("Install from file", "从文件安装")).clicked() {
+                let path = self.install_file_path.trim().to_string();
+                if path.is_empty() {
+                    self.set_status(
+                        t(
+                            "Enter the path to a .rbtp file first",
+                            "请先输入 .rbtp 文件路径",
+                        )
+                        .to_string(),
+                        true,
+                    );
+                } else {
+                    let target = path.clone();
+                    self.open_confirm(
+                        "plugin.install",
+                        &target,
+                        format!(
+                            "{} {}?",
+                            t("Install plugin from file:", "从文件安装插件："),
+                            path
+                        ),
+                        Pending::InstallPluginFile(path),
+                    );
+                }
+            }
+        });
+        ui.label(
+            RichText::new(t(
+                "A local .rbtp package is installed without downloading; only plugin.toml + bin/<exe> are accepted.",
+                "本地 .rbtp 插件包直接安装（不下载），只接受 plugin.toml 与 bin/<可执行文件>。",
+            ))
+            .weak()
+            .size(13.0),
+        );
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("Available in index", "索引中可安装")).strong());
@@ -1109,6 +1231,55 @@ fn plugin_ui(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if !view.items.is_empty() {
+                for it in &view.items {
+                    let text = if it.detail.is_empty() {
+                        it.label.clone()
+                    } else {
+                        format!("{:<38} {}", it.label, it.detail)
+                    };
+                    if ui.selectable_label(it.selected, text).clicked() {
+                        actions.push(WinAction::PluginAction {
+                            name: "select".into(),
+                            arg: serde_json::json!({ "item": it.id }),
+                        });
+                    }
+                }
+                ui.add_space(6.0);
+            }
+            if !view.actions.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for a in &view.actions {
+                        if !a.input.is_empty() {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut w.action_input)
+                                    .desired_width(420.0),
+                            );
+                        }
+                        let label = if a.label.is_empty() {
+                            a.id.clone()
+                        } else {
+                            a.label.clone()
+                        };
+                        if ui.button(label).clicked() {
+                            let arg = if a.input.is_empty() {
+                                serde_json::json!({})
+                            } else {
+                                serde_json::json!({ "path": w.action_input })
+                            };
+                            actions.push(WinAction::PluginAction {
+                                name: a.id.clone(),
+                                arg,
+                            });
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+            }
+            if !w.message.is_empty() {
+                ui.label(RichText::new(&w.message).weak().size(14.0));
+                ui.add_space(4.0);
+            }
             for sec in &view.sections {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.label(
@@ -1172,6 +1343,12 @@ fn plugin_ui(
             for ch in &view.charts {
                 draw_chart(ui, ch);
                 ui.add_space(6.0);
+            }
+            if !view.lines.is_empty() {
+                ui.add_space(4.0);
+                for l in &view.lines {
+                    ui.label(RichText::new(l).monospace().size(13.0));
+                }
             }
         });
 }

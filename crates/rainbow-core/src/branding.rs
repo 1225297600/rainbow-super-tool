@@ -1,6 +1,6 @@
 //! Brand mark: the character-art "R" built from z/z/l/+/w/h/y with 45-degree
 //! rainbow stripes. The art itself lives in `assets/branding/logo.txt`, which
-//! `scripts/gen-logo.py` generates together with the Windows icon.
+//! `scripts/gen-logo.py` generates.
 
 use crate::i18n::t;
 

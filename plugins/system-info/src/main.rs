@@ -41,7 +41,6 @@ fn read_trim(path: &str) -> Option<String> {
 }
 
 /// Logical CPU ids listed in a sysfs cpulist file, e.g. "0-7,16-23".
-#[cfg(target_os = "linux")]
 fn parse_cpulist(s: &str) -> Vec<u32> {
     let mut out = Vec::new();
     for part in s.trim().split(',') {
@@ -61,7 +60,6 @@ fn parse_cpulist(s: &str) -> Vec<u32> {
 }
 
 /// Number of distinct physical cores among the given logical CPU ids.
-#[cfg(target_os = "linux")]
 fn count_physical(cpus: &[u32]) -> usize {
     let mut seen = std::collections::HashSet::new();
     for cpu in cpus {
@@ -75,7 +73,6 @@ fn count_physical(cpus: &[u32]) -> usize {
 
 /// Detect hybrid / big.LITTLE core layout on Linux.
 fn detect_core_types() -> String {
-    #[cfg(target_os = "linux")]
     {
         // Intel hybrid: /sys/devices/cpu_core/cpus (P) + /sys/devices/cpu_atom/cpus (E).
         // The cpulists contain logical CPUs (2 per P-core with SMT), so count
@@ -134,14 +131,8 @@ fn detect_core_types() -> String {
             t("unknown", "未知").to_string()
         };
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        // Windows/others: sysinfo does not expose hybrid topology; report what we know.
-        t("unknown", "未知").to_string()
-    }
 }
 
-#[cfg(target_os = "linux")]
 fn read_cache() -> String {
     let mut out = Vec::new();
     for i in 0..8 {
@@ -167,7 +158,6 @@ fn read_cache() -> String {
     out.join(", ")
 }
 
-#[cfg(target_os = "linux")]
 fn read_board() -> (String, String) {
     let vendor = read_trim("/sys/class/dmi/id/board_vendor")
         .or_else(|| read_trim("/sys/class/dmi/id/sys_vendor"));
@@ -188,50 +178,6 @@ fn read_board() -> (String, String) {
     .collect::<Vec<_>>()
     .join(" ");
     (board, bios)
-}
-
-#[cfg(target_os = "windows")]
-fn read_board() -> (String, String) {
-    // One registry read at startup (cached for the process lifetime).
-    let out = std::process::Command::new("reg")
-        .args(["query", r"HKLM\HARDWARE\DESCRIPTION\System\BIOS"])
-        .output();
-    let Ok(out) = out else {
-        return (String::new(), String::new());
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let get = |key: &str| -> Option<String> {
-        text.lines().find_map(|l| {
-            let mut it = l.split_whitespace();
-            if it.next() == Some(key) {
-                Some(it.collect::<Vec<_>>().join(" "))
-            } else {
-                None
-            }
-        })
-    };
-    let board = match (get("BaseBoardManufacturer"), get("BaseBoardProduct")) {
-        (Some(v), Some(n)) => format!("{v} {n}"),
-        (None, Some(n)) => n,
-        (Some(v), None) => v,
-        _ => String::new(),
-    };
-    let bios = match (get("BIOSVersion"), get("BIOSReleaseDate")) {
-        (Some(v), Some(d)) => format!("{v} {d}"),
-        (Some(v), None) => v,
-        _ => String::new(),
-    };
-    (board, bios)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn read_board() -> (String, String) {
-    (String::new(), String::new())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn read_cache() -> String {
-    String::new()
 }
 
 fn fmt_bytes(n: u64) -> String {
@@ -305,7 +251,6 @@ fn summarize_temps(components: &sysinfo::Components) -> Vec<String> {
 /// `/etc/os-release` PRETTY_NAME on Linux (sysinfo's long_os_version says
 /// "Linux 22.04 Ubuntu", which is backwards for humans); sysinfo elsewhere.
 fn os_pretty_name() -> String {
-    #[cfg(target_os = "linux")]
     {
         if let Ok(text) = std::fs::read_to_string("/etc/os-release") {
             for line in text.lines() {
@@ -685,7 +630,7 @@ impl SystemInfoPlugin {
                     meters: vec![],
                 },
             ],
-            charts: vec![],
+            ..View::default()
         }
     }
 }

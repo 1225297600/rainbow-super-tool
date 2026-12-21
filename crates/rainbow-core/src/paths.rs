@@ -1,7 +1,6 @@
 //! Data / config / bundled-plugin locations.
 //!
-//! Linux:   $RBST_DATA_DIR, else $XDG_DATA_HOME/rainbow-super-tool, else ~/.local/share/rainbow-super-tool
-//! Windows: $RBST_DATA_DIR, else %APPDATA%\rainbow-super-tool
+//! $RBST_DATA_DIR, else $XDG_DATA_HOME/rainbow-super-tool, else ~/.local/share/rainbow-super-tool
 
 use crate::version::APP_ID;
 use std::path::{Path, PathBuf};
@@ -10,13 +9,6 @@ pub fn data_dir() -> PathBuf {
     if let Ok(p) = std::env::var("RBST_DATA_DIR") {
         if !p.trim().is_empty() {
             return PathBuf::from(p);
-        }
-    }
-    if cfg!(windows) {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            if !appdata.trim().is_empty() {
-                return PathBuf::from(appdata).join(APP_ID);
-            }
         }
     }
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
@@ -29,7 +21,6 @@ pub fn data_dir() -> PathBuf {
 
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -65,7 +56,7 @@ pub fn bundled_dirs() -> Vec<PathBuf> {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            v.push(dir.join("plugins")); // Windows layout: <install>\plugins
+            v.push(dir.join("plugins")); // plugins/ next to the executable
             v.push(dir.join("..").join("lib").join(APP_ID).join("plugins")); // Linux deb: /usr/lib/...
             v.push(dir.join("..").join("share").join(APP_ID).join("plugins")); // /usr/share/...
         }

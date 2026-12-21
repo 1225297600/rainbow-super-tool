@@ -14,6 +14,25 @@ ROOT = Path(__file__).resolve().parent.parent
 REPO_URL = "https://github.com/1225297600/rainbow-super-tool"
 RELEASES_URL = f"{REPO_URL}/releases/download"
 
+PLUGIN_META = {
+    "system-info": (
+        "System Info",
+        "Hardware, resources, GPU, OS and network information with live refresh",
+    ),
+    "stress-test": (
+        "Stress Test",
+        "CPU / GPU / disk / memory stress with live usage, temperature and OS latency curves",
+    ),
+    "device-tree": (
+        "Device Tree",
+        "Reverse-engineer the live device tree (FDT) and export it as a .dts file",
+    ),
+    "boot-log": (
+        "Boot History",
+        "Recent boot / restart times with each boot's journal logs",
+    ),
+}
+
 
 def sha256(path: Path) -> str:
     h = hashlib.sha256()
@@ -24,7 +43,7 @@ def sha256(path: Path) -> str:
 
 
 def main() -> None:
-    ver = sys.argv[1] if len(sys.argv) > 1 else "0.1.0"
+    ver = sys.argv[1] if len(sys.argv) > 1 else "0.4.0"
     out = ROOT / "release" / f"v{ver}"
     assert out.is_dir(), f"missing {out}"
     base = f"{RELEASES_URL}/v{ver}"
@@ -38,30 +57,30 @@ def main() -> None:
             "size": path.stat().st_size,
         }
 
-    linux_dir, win_dir, plug_dir = out / "linux", out / "win", out / "plugins"
+    linux_dir, plug_dir = out / "linux", out / "plugins"
     assets = []
     for p in sorted(linux_dir.iterdir()) if linux_dir.is_dir() else []:
         if p.name.startswith("rainbow-super-tool_") and p.name.endswith(".deb"):
             assets.append(asset("linux-x64", p))
         elif p.name.startswith("rbt_") and p.name.endswith(".deb"):
             assets.append(asset("linux-x64-cli", p))
-    for p in sorted(win_dir.iterdir()) if win_dir.is_dir() else []:
-        if p.name.endswith("-setup.exe"):
-            assets.append(asset("windows-x64", p))
-        elif p.name.startswith("rbt-") and p.name.endswith(".zip"):
-            assets.append(asset("windows-x64-cli", p))
 
     update = {
         "version": ver,
         "published_at": "",
-        "notes": f"v{ver}: Stress Test plugin (CPU / GPU / disk / memory stress with usage, temperature, disk throughput and OS latency curves) and GPU info in System Info.",
+        "notes": (
+            f"v{ver}: system info, stress test, device tree (DTS export) and boot history plugins; "
+            "GUI and CLI packaged separately (Linux x64)."
+        ),
         "assets": assets,
     }
-    (out / "update.json").write_text(json.dumps(update, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out / "update.json").write_text(
+        json.dumps(update, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
 
     # SHA256SUMS for every artifact in the release dir (excluding itself)
     lines = []
-    for d in [linux_dir, win_dir, plug_dir]:
+    for d in [linux_dir, plug_dir]:
         if not d.is_dir():
             continue
         for p in sorted(d.iterdir()):
@@ -69,29 +88,19 @@ def main() -> None:
                 lines.append(f"{sha256(p)}  {p.relative_to(out)}")
     (out / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    # plugin index (repo file) — one entry per platform package
-    plugin_meta = {
-        "system-info": (
-            "System Info",
-            "Hardware, resources, GPU, OS and network information with live refresh",
-        ),
-        "stress-test": (
-            "Stress Test",
-            "CPU / GPU / disk / memory stress with live usage, temperature and OS latency curves",
-        ),
-    }
+    # plugin index (repo file) — linux-x64 packages only
     entries = []
     for p in sorted(plug_dir.iterdir()) if plug_dir.is_dir() else []:
         if not p.name.endswith(".rbtp"):
             continue
-        plat = "linux-x64" if p.name.endswith("-linux-x64.rbtp") else (
-            "windows-x64" if p.name.endswith("-windows-x64.rbtp") else "any"
-        )
-        pid = next((k for k in plugin_meta if p.name.startswith(k + "-")), None)
+        if not p.name.endswith("-linux-x64.rbtp"):
+            print(f"warning: non linux-x64 package ignored: {p.name}", file=sys.stderr)
+            continue
+        pid = next((k for k in PLUGIN_META if p.name.startswith(k + "-")), None)
         if pid is None:
             print(f"warning: unknown plugin package {p.name}", file=sys.stderr)
             continue
-        name, desc = plugin_meta[pid]
+        name, desc = PLUGIN_META[pid]
         entries.append(
             {
                 "id": pid,
@@ -100,8 +109,8 @@ def main() -> None:
                 "description": desc,
                 "url": f"{base}/{p.name}",
                 "sha256": sha256(p),
-                "protocol": 1,
-                "platform": plat,
+                "protocol": 2,
+                "platform": "linux-x64",
             }
         )
     index = {"plugins": entries}

@@ -20,18 +20,7 @@ fn candidates() -> Vec<PathBuf> {
             v.push(PathBuf::from(p));
         }
     }
-    if cfg!(windows) {
-        v.extend(
-            [
-                r"C:\Windows\Fonts\simhei.ttf",
-                r"C:\Windows\Fonts\simsun.ttc",
-                r"C:\Windows\Fonts\msyh.ttc",
-                r"C:\Windows\Fonts\MicrosoftYaHei.ttf",
-            ]
-            .iter()
-            .map(PathBuf::from),
-        );
-    } else if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
         v.extend(
             [
                 "/System/Library/Fonts/PingFang.ttc",

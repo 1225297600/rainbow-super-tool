@@ -1,6 +1,6 @@
 # 系统信息插件（system-info）
 
-`Rainbow Super Tool` 的默认插件之一：把一台机器的硬件、资源、显卡、系统和网络一次看清，并且像 `top` 一样实时刷新。
+`Rainbow Super Tool` 的默认插件（随安装包附带）：把一台机器的硬件、资源、显卡、系统和网络一次看清，并且像 `top` 一样实时刷新。
 
 ![系统信息（图形界面）](../../docs/images/gui-system-info.png)
 
@@ -17,8 +17,7 @@
 ## 显卡信息从哪里来
 
 - **NVIDIA**：优先使用 `nvidia-smi`，一次拿到型号、驱动、显存、占用率、温度
-- **AMD / Intel（Linux）**：读取 `/sys/class/drm/card*/device`，用 `lspci` 匹配型号名；占用率、显存、温度来自驱动暴露的 sysfs 接口
-- **Windows**：`Win32_VideoController` 获取型号和驱动（启动时读取一次），有 `nvidia-smi.exe` 时再补实时显存 / 占用 / 温度
+- **AMD / Intel**：读取 `/sys/class/drm/card*/device`，用 `lspci` 匹配型号名；占用率、显存、温度来自驱动暴露的 sysfs 接口
 - 没有任何可用信息时显示「未检测到」，不会报错
 
 ## 使用
@@ -52,6 +51,4 @@ rbt plugin install system-info --yes
 
 ## 已知限制
 
-- Windows 上暂不区分混合架构 CPU 的大小核类型（显示 unknown）
 - 部分虚拟机 / 精简系统不提供温度传感器，对应行会缺省或显示为空
-- AMD / Intel 显卡在 Windows 上只有型号与驱动，没有实时占用 / 温度

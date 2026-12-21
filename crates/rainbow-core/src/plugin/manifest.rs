@@ -64,16 +64,9 @@ impl PluginManifest {
         Ok(())
     }
 
-    /// Executable path inside a plugin directory, with `.exe` on Windows.
+    /// Executable path inside a plugin directory.
     pub fn exec_path(&self, dir: &Path) -> std::path::PathBuf {
-        let mut p = dir.join(&self.exec);
-        if cfg!(windows) && p.extension().and_then(|e| e.to_str()) != Some("exe") {
-            let with_ext = p.with_extension("exe");
-            if with_ext.exists() || !p.exists() {
-                p = with_ext;
-            }
-        }
-        p
+        dir.join(&self.exec)
     }
 }
 
@@ -87,7 +80,7 @@ mod tests {
             name: "System Info".into(),
             version: "0.1.0".into(),
             description: String::new(),
-            protocol: 1,
+            protocol: 2,
             exec: "bin/rainbow-plugin-system-info".into(),
             kind: "view".into(),
             default: true,
@@ -104,7 +97,7 @@ mod tests {
 id = "system-info"
 name = "System Info"
 version = "0.1.0"
-protocol = 1
+protocol = 2
 exec = "bin/rainbow-plugin-system-info"
 default = true
 "#,
@@ -120,7 +113,7 @@ default = true
         let mut m = sample();
         m.protocol = 99;
         assert!(m.validate().is_err());
-        m.protocol = 1;
+        m.protocol = 2;
         m.id = "../evil".into();
         assert!(m.validate().is_err());
     }

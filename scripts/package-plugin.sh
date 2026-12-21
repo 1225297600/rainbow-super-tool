@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Package one plugin crate into a .rbtp (zip) with plugin.toml + bin/<exe>.
 #
-#   scripts/package-plugin.sh <plugin-id> <crate-dir> <bin-name> <target|host> <out-dir>
+#   scripts/package-plugin.sh <plugin-id> <crate-dir> <bin-name> host <out-dir>
 #
 # The .rbtp is deterministic enough for sha256 pinning: sorted entries, fixed date.
 set -euo pipefail
@@ -13,7 +13,6 @@ TARGET="${4:?}"
 OUT_DIR="${5:?}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-EXE_SUFFIX=""
 PKG_NAME="$(python3 - "$CRATE_DIR/Cargo.toml" <<'PY'
 import re, sys
 print(re.search(r'^name\s*=\s*"([^"]+)"', open(sys.argv[1], encoding="utf-8").read(), re.M).group(1))
@@ -21,8 +20,7 @@ PY
 )"
 case "$TARGET" in
   host) BUILD_ARGS=(--release -p "$PKG_NAME") ; SRC="$ROOT/target/release/$BIN_NAME" ;;
-  *windows*) EXE_SUFFIX=".exe"; BUILD_ARGS=(--release --target "$TARGET" -p "$PKG_NAME"); SRC="$ROOT/target/$TARGET/release/$BIN_NAME$EXE_SUFFIX" ;;
-  *) BUILD_ARGS=(--release --target "$TARGET" -p "$PKG_NAME"); SRC="$ROOT/target/$TARGET/release/$BIN_NAME" ;;
+  *) echo "unsupported plugin target: $TARGET (only 'host' Linux builds are supported)" >&2; exit 2 ;;
 esac
 
 (cd "$ROOT" && cargo build "${BUILD_ARGS[@]}")
@@ -41,8 +39,8 @@ if m:
     text = re.sub(r'^version\s*=\s*"[^"]*"', f'version = "{m.group(1)}"', text, flags=re.M)
 open(dst, "w", encoding="utf-8").write(text)
 PY
-cp "$SRC" "$STAGE/pkg/bin/$BIN_NAME$EXE_SUFFIX"
-chmod 755 "$STAGE/pkg/bin/$BIN_NAME$EXE_SUFFIX"
+cp "$SRC" "$STAGE/pkg/bin/$BIN_NAME"
+chmod 755 "$STAGE/pkg/bin/$BIN_NAME"
 
 mkdir -p "$OUT_DIR"
 OUT="$OUT_DIR/${ID}-$TARGET.rbtp"

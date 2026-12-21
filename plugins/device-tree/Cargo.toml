@@ -1,0 +1,16 @@
+[package]
+name = "rainbow-plugin-device-tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Plugin: reverse-engineer the live device tree and export .dts"
+
+[[bin]]
+name = "rainbow-plugin-device-tree"
+path = "src/main.rs"
+
+[dependencies]
+rainbow-core = { path = "../../crates/rainbow-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }

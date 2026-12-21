@@ -7,7 +7,6 @@ The mark is a letter "R" built only from the characters z/z/l/+/w/h/y
 
 Outputs (assets/branding/):
   logo.txt        plain text-art used by the CLI / GUI "about" & install pages
-  rainbow.ico     multi-size Windows icon (16..256) for the exe / NSIS installer
   rainbow-256.png 256px PNG (docs, README)
   rainbow-64.png  64px PNG
 """
@@ -82,7 +81,6 @@ def render_icon_png(size: int) -> Image.Image:
 def write_icons() -> None:
     sizes = [16, 24, 32, 48, 64, 128, 256]
     imgs = [render_icon_png(s) for s in sizes]
-    imgs[-1].save(OUT / "rainbow.ico", format="ICO", sizes=[(s, s) for s in sizes])
     imgs[-1].save(OUT / "rainbow-256.png")
     imgs[sizes.index(64)].save(OUT / "rainbow-64.png")
 

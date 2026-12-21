@@ -25,7 +25,7 @@ pub struct IndexEntry {
     pub sha256: String,
     #[serde(default)]
     pub protocol: u32,
-    /// "linux-x64" / "windows-x64" / "any" (empty = any).
+    /// "linux-x64" / "linux-arm64" / "any" (empty = any).
     #[serde(default)]
     pub platform: String,
 }
@@ -93,7 +93,7 @@ mod platform_tests {
             description: String::new(),
             url: format!("https://example.invalid/{id}-{platform}.rbtp"),
             sha256: String::new(),
-            protocol: 1,
+            protocol: 2,
             platform: platform.into(),
         }
     }
@@ -102,7 +102,7 @@ mod platform_tests {
     fn platform_entries_filters_and_dedupes_preferring_exact_platform() {
         let tag = crate::util::platform_tag();
         let other = if tag == "linux-x64" {
-            "windows-x64"
+            "linux-arm64"
         } else {
             "linux-x64"
         };

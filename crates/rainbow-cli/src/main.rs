@@ -46,6 +46,7 @@ fn print_help() {
     );
     println!("  rbt plugin list [--json]");
     println!("  rbt plugin install <id> [--yes]");
+    println!("  rbt plugin install-file <path.rbtp> [--yes]");
     println!("  rbt plugin uninstall <id> --confirm <id>");
     println!("  rbt plugin run <id> [--json]");
     println!("  rbt plugin action <id> <action> [--arg '<json>'] [--yes]");
@@ -392,6 +393,32 @@ fn cmd_plugin(args: &[String]) -> i32 {
             }
             let s = settings::load();
             match pindex::install_from_index(&s, id, actor()) {
+                Ok(m) => {
+                    println!("{} {} v{}", t("installed", "已安装"), m.id, m.version);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "install-file" | "install_file" => {
+            let Some(path) = rest.first().map(|s| s.as_str()) else {
+                eprintln!("usage: rbt plugin install-file <path.rbtp> [--yes]");
+                return 2;
+            };
+            if let Err(e) = confirm::check(
+                "plugin.install",
+                path,
+                has_flag(rest, "--yes"),
+                flag_value(rest, "--confirm"),
+            ) {
+                eprintln!("{e}");
+                audit::log(actor(), "plugin.install", path, "refused", &e);
+                return 1;
+            }
+            match manager::install_from_file(std::path::Path::new(path), actor()) {
                 Ok(m) => {
                     println!("{} {} v{}", t("installed", "已安装"), m.id, m.version);
                     0

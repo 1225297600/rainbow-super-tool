@@ -1,8 +1,8 @@
 id = "stress-test"
 name = "Stress Test"
-version = "0.3.2"
+version = "0.4.0"
 description = "CPU / GPU / disk / memory stress with live usage, temperature and OS latency curves"
-protocol = 1
+protocol = 2
 exec = "bin/rainbow-plugin-stress-test"
 kind = "view"
-default = true
+default = false

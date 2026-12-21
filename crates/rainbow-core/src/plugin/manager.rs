@@ -23,8 +23,6 @@ pub struct InstalledPlugin {
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 struct State {
     #[serde(default)]
-    seeded: bool,
-    #[serde(default)]
     removed: Vec<String>,
 }
 
@@ -82,13 +80,12 @@ pub fn bundled_packages() -> Vec<PathBuf> {
     out
 }
 
-/// First run: install every bundled package (default plugins) unless the user
-/// removed it before. Idempotent. Returns ids installed just now.
+/// Install/refresh every bundled package (default plugins) unless the user
+/// removed it before. Also replaces an installed copy when the bundled build
+/// is newer or was left by an incompatible older host. Returns ids installed
+/// or upgraded just now.
 pub fn ensure_bundled(actor: &str) -> Vec<String> {
-    let mut st = load_state();
-    if st.seeded {
-        return Vec::new();
-    }
+    let st = load_state();
     let mut newly = Vec::new();
     for pkg in bundled_packages() {
         let Ok(bytes) = std::fs::read(&pkg) else {
@@ -97,8 +94,13 @@ pub fn ensure_bundled(actor: &str) -> Vec<String> {
         let sha = util::sha256_hex(&bytes);
         match inspect_archive(&bytes, Some(&sha)) {
             Ok(m) => {
-                if st.removed.contains(&m.id) || find(&m.id).is_some() {
+                if st.removed.contains(&m.id) {
                     continue;
+                }
+                if let Some(cur) = find(&m.id) {
+                    if cur.manifest.version == m.version {
+                        continue;
+                    }
                 }
                 if extract_archive(&bytes, &m).is_ok() {
                     crate::audit::log(
@@ -122,9 +124,44 @@ pub fn ensure_bundled(actor: &str) -> Vec<String> {
             }
         }
     }
-    st.seeded = true;
     save_state(&st);
     newly
+}
+
+/// Plugin directories that exist but are unusable (e.g. installed by an older
+/// incompatible host or corrupted). Returns `(id, reason)` sorted by id.
+pub fn incompatible() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(paths::plugins_dir()) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let dir = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if !dir.is_dir() || name.starts_with('.') {
+            continue;
+        }
+        if let Err(reason) = PluginManifest::load(&dir) {
+            let id = name.trim_start_matches('.').to_string();
+            out.push((id, reason));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Install a `.rbtp` package from a local file (no index / sha pin — the file
+/// itself is the trust boundary). Logs `plugin.install`.
+pub fn install_from_file(path: &std::path::Path, actor: &str) -> Result<PluginManifest, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    if meta.len() > 64 * 1024 * 1024 {
+        return Err("plugin package is too large (limit 64 MiB)".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    install_archive(&bytes, None, actor)
 }
 
 fn inspect_archive(bytes: &[u8], expected_sha: Option<&str>) -> Result<PluginManifest, String> {
@@ -146,6 +183,19 @@ fn inspect_archive(bytes: &[u8], expected_sha: Option<&str>) -> Result<PluginMan
     }
     let m: PluginManifest = toml::from_str(&text).map_err(|e| format!("parse plugin.toml: {e}"))?;
     m.validate()?;
+    // A plugin package only ever contains plugin.toml + bin/<exe>. Anything
+    // else (traversal, nested junk, extra files) is refused up front.
+    for i in 0..archive.len() {
+        let f = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(name) = f.enclosed_name() else {
+            return Err("unsafe path inside plugin package".into());
+        };
+        let s = name.to_string_lossy().replace('\\', "/");
+        let ok = s == "plugin.toml" || (s.starts_with("bin/") && !s.ends_with('/'));
+        if !ok {
+            return Err(format!("unexpected entry in plugin package: {s}"));
+        }
+    }
     Ok(m)
 }
 
@@ -223,7 +273,6 @@ pub fn install_archive(
         return Err(e);
     }
     let mut st = load_state();
-    st.seeded = true;
     st.removed.retain(|x| x != &manifest.id);
     save_state(&st);
     crate::audit::log(
@@ -292,7 +341,7 @@ mod tests {
             name: "evil".into(),
             version: "0".into(),
             description: String::new(),
-            protocol: 1,
+            protocol: 2,
             exec: "bin/x".into(),
             kind: "view".into(),
             default: false,

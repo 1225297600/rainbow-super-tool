@@ -6,10 +6,12 @@ members = [
     "crates/rainbow-gui",
     "plugins/system-info",
     "plugins/stress-test",
+    "plugins/device-tree",
+    "plugins/boot-log",
 ]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"

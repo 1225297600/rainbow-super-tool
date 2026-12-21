@@ -1,6 +1,6 @@
 # 压力测试插件（stress-test）
 
-`Rainbow Super Tool` 的默认插件之一：按需给 CPU、GPU、磁盘、内存加压，同时用曲线把机器的反应画出来——用量、温度、磁盘吞吐，以及压力下的系统响应延迟（OS 延迟）。
+`Rainbow Super Tool` 的扩展插件：按需给 CPU、GPU、磁盘、内存加压，同时用曲线把机器的反应画出来——用量、温度、磁盘吞吐，以及压力下的系统响应延迟（OS 延迟）。
 
 ![压力测试（图形界面，控制与用量曲线）](../../docs/images/gui-stress-test.png)
 
@@ -72,8 +72,11 @@ rbt plugin action stress-test stop
 
 ## 安装与卸载
 
-本插件随安装包附带（默认插件）。卸载后需要重启程序让变更生效；重新安装可执行：
+本插件不随安装包附带：在「插件」页的索引里安装，或者：
 
 ```bash
 rbt plugin install stress-test --yes
+# 离线：rbt plugin install-file stress-test-<版本>-linux-x64.rbtp --yes
 ```
+
+卸载后需要重启程序让变更生效；卸载命令 `rbt plugin uninstall stress-test --confirm stress-test`。

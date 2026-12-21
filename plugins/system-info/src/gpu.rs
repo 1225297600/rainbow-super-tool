@@ -1,10 +1,8 @@
 //! GPU probing for the system-info plugin.
 //!
-//! Linux: `nvidia-smi` when present (name, driver, VRAM, util, temp), else
+//! `nvidia-smi` when present (name, driver, VRAM, util, temp), else
 //! `/sys/class/drm/card*/device` (vendor/device id + `lspci -D` for the model
 //! name, AMD `gpu_busy_percent` / `mem_info_vram_*` / hwmon temp).
-//! Windows: `Win32_VideoController` via PowerShell (static, cached) plus
-//! `nvidia-smi.exe` for live utilisation / temperature / VRAM.
 
 use std::process::Command;
 
@@ -23,21 +21,16 @@ pub struct GpuInfo {
 
 pub struct GpuProbe {
     smi: Option<String>,
-    #[allow(dead_code)]
-    cached: Vec<GpuInfo>,
 }
 
 impl GpuProbe {
     pub fn new() -> Self {
-        let smi = nvidia_smi_bin();
-        #[cfg(windows)]
-        let cached = query_windows_static();
-        #[cfg(not(windows))]
-        let cached: Vec<GpuInfo> = Vec::new();
-        Self { smi, cached }
+        Self {
+            smi: nvidia_smi_bin(),
+        }
     }
 
-    /// Live GPU list; cheap enough to call once per poll on Linux.
+    /// Live GPU list; cheap enough to call once per poll.
     pub fn poll(&self) -> Vec<GpuInfo> {
         if let Some(bin) = &self.smi {
             let live = query_nvidia(bin);
@@ -45,19 +38,7 @@ impl GpuProbe {
                 return live;
             }
         }
-        #[cfg(windows)]
-        {
-            self.cached.clone()
-        }
-        #[cfg(not(windows))]
-        {
-            let sys = query_sysfs_drm();
-            if sys.is_empty() {
-                self.cached.clone()
-            } else {
-                sys
-            }
-        }
+        query_sysfs_drm()
     }
 }
 
@@ -66,15 +47,7 @@ fn num(s: &str) -> Option<f64> {
 }
 
 fn nvidia_smi_bin() -> Option<String> {
-    let candidates: &[&str] = if cfg!(windows) {
-        &[
-            "nvidia-smi",
-            r"C:\Windows\System32\nvidia-smi.exe",
-            r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
-        ]
-    } else {
-        &["nvidia-smi"]
-    };
+    let candidates: &[&str] = &["nvidia-smi"];
     candidates
         .iter()
         .find(|c| {
@@ -118,14 +91,12 @@ fn query_nvidia(bin: &str) -> Vec<GpuInfo> {
     v
 }
 
-#[cfg(not(windows))]
 fn read_trim_str(p: &std::path::Path) -> Option<String> {
     std::fs::read_to_string(p)
         .ok()
         .map(|s| s.trim().to_string())
 }
 
-#[cfg(not(windows))]
 fn vendor_name(vendor_id: &str) -> &'static str {
     match vendor_id {
         "0x10de" => "NVIDIA",
@@ -137,7 +108,6 @@ fn vendor_name(vendor_id: &str) -> &'static str {
     }
 }
 
-#[cfg(not(windows))]
 fn lspci_by_bdf() -> Vec<(String, String)> {
     let Ok(o) = Command::new("lspci").arg("-D").output() else {
         return Vec::new();
@@ -166,7 +136,6 @@ fn lspci_by_bdf() -> Vec<(String, String)> {
     v
 }
 
-#[cfg(not(windows))]
 fn query_sysfs_drm() -> Vec<GpuInfo> {
     let Ok(rd) = std::fs::read_dir("/sys/class/drm") else {
         return Vec::new();
@@ -239,33 +208,6 @@ fn query_sysfs_drm() -> Vec<GpuInfo> {
             util_pct: util,
             temp_c: temp,
             source: "sysfs".to_string(),
-        });
-    }
-    v
-}
-
-#[cfg(windows)]
-fn query_windows_static() -> Vec<GpuInfo> {
-    let script = "Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name)|$($_.DriverVersion)\" }";
-    let Ok(o) = Command::new("powershell")
-        .args(["-NoProfile", "-Command", script])
-        .output()
-    else {
-        return Vec::new();
-    };
-    let mut v = Vec::new();
-    for line in String::from_utf8_lossy(&o.stdout).lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let (name, driver) = line.split_once('|').unwrap_or((line, ""));
-        v.push(GpuInfo {
-            name: name.trim().to_string(),
-            driver: driver.trim().to_string(),
-            vendor: String::new(),
-            source: "WMI".to_string(),
-            ..Default::default()
         });
     }
     v

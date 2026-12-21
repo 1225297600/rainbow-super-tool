@@ -10,10 +10,48 @@ pub struct View {
     pub title: String,
     #[serde(default)]
     pub sections: Vec<Section>,
-    /// Time-series curves (last N samples, oldest first). Optional: plugins
-    /// that predate charts simply omit it.
+    /// Time-series curves (last N samples, oldest first).
     #[serde(default)]
     pub charts: Vec<Chart>,
+    /// Optional selectable list (e.g. boot entries, device-tree nodes).
+    /// Activating an item sends the plugin action `select` with
+    /// `{"item": "<id>"}`.
+    #[serde(default)]
+    pub items: Vec<ViewItem>,
+    /// Optional action buttons / hotkeys declared by the plugin.
+    #[serde(default)]
+    pub actions: Vec<ViewAction>,
+    /// Optional free-form preformatted text block (DTS preview, boot logs…).
+    #[serde(default)]
+    pub lines: Vec<String>,
+}
+
+/// One selectable row in a plugin view.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ViewItem {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub selected: bool,
+}
+
+/// One action a plugin exposes (UI renders a button / hotkey and sends the
+/// plugin action with the same `id`).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ViewAction {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    /// Single-character hotkey hint for the terminal UI (e.g. "e").
+    #[serde(default)]
+    pub key: String,
+    /// If non-empty the action takes a path input; the UI prefills this value
+    /// and sends `{"path": "<edited value>"}` as the action arg.
+    #[serde(default)]
+    pub input: String,
 }
 
 /// One line chart with one or more series sharing the same unit / x-axis.
@@ -188,6 +226,35 @@ impl View {
                 ));
             }
         }
+        if !self.lines.is_empty() {
+            out.push('\n');
+            for l in &self.lines {
+                out.push_str(l);
+                out.push('\n');
+            }
+        }
+        if !self.items.is_empty() {
+            out.push_str("\n");
+            for it in &self.items {
+                out.push_str(&format!(
+                    "{} {:<24} {}\n",
+                    if it.selected { ">" } else { " " },
+                    it.label,
+                    it.detail
+                ));
+            }
+        }
+        if !self.actions.is_empty() {
+            out.push('\n');
+            for a in &self.actions {
+                out.push_str(&format!(
+                    "[{}{}] {}\n",
+                    a.key.to_uppercase(),
+                    if a.key.is_empty() { "" } else { " " },
+                    a.label
+                ));
+            }
+        }
         for c in &self.charts {
             out.push_str(&format!("\n{{{}}}", c.title));
             if !c.unit.is_empty() {
@@ -227,6 +294,9 @@ mod tests {
                 meters: vec![],
             }],
             charts: vec![],
+            items: vec![],
+            actions: vec![],
+            lines: vec![],
         }
     }
 
@@ -257,6 +327,9 @@ mod tests {
                 }],
             }],
             charts: vec![],
+            items: vec![],
+            actions: vec![],
+            lines: vec![],
         };
         let s = serde_json::to_string(&v).unwrap();
         assert_eq!(serde_json::from_str::<View>(&s).unwrap(), v);
@@ -296,11 +369,44 @@ mod tests {
             title: "Stress".into(),
             sections: vec![],
             charts: vec![c],
+            items: vec![],
+            actions: vec![],
+            lines: vec![],
         };
         let js = serde_json::to_string(&v).unwrap();
         assert_eq!(serde_json::from_str::<View>(&js).unwrap(), v);
         let text = v.plain_text();
         assert!(text.contains("{Usage} [%]"));
         assert!(text.contains("last 149.0"));
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+
+    #[test]
+    fn items_and_actions_roundtrip_and_render() {
+        let v = View {
+            title: "Boot History".into(),
+            items: vec![ViewItem {
+                id: "-1".into(),
+                label: "boot -1".into(),
+                detail: "2026-12-20 10:00".into(),
+                selected: true,
+            }],
+            actions: vec![ViewAction {
+                id: "export".into(),
+                label: "Export DTS".into(),
+                key: "e".into(),
+                input: "/tmp/x.dts".into(),
+            }],
+            ..View::default()
+        };
+        let js = serde_json::to_string(&v).unwrap();
+        assert_eq!(serde_json::from_str::<View>(&js).unwrap(), v);
+        let text = v.plain_text();
+        assert!(text.contains("> boot -1"));
+        assert!(text.contains("[E ] Export DTS"));
     }
 }

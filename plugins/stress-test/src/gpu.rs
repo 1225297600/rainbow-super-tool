@@ -11,17 +11,9 @@ pub struct GpuSample {
     pub mem_total_mb: Option<f64>,
 }
 
-/// Locate a working `nvidia-smi` (PATH, or the standard Windows install dirs).
+/// Locate a working `nvidia-smi` on PATH.
 pub fn nvidia_smi() -> Option<String> {
-    let candidates: Vec<String> = if cfg!(windows) {
-        vec![
-            "nvidia-smi".into(),
-            r"C:\Windows\System32\nvidia-smi.exe".into(),
-            r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe".into(),
-        ]
-    } else {
-        vec!["nvidia-smi".into()]
-    };
+    let candidates: Vec<String> = vec!["nvidia-smi".into()];
     for c in candidates {
         let ok = Command::new(&c)
             .args(["--query-gpu=name", "--format=csv,noheader"])
@@ -88,11 +80,7 @@ pub fn name_and_driver(smi: &str) -> Option<(String, String)> {
 /// Start GPU load. Preferred: `python + torch.cuda` matmul loop; fallback:
 /// `gpu_burn`. Returns `(mode_label, child)`.
 pub fn spawn_stress(intensity: u32) -> Result<(String, Child), String> {
-    let py_candidates: Vec<&str> = if cfg!(windows) {
-        vec!["python", "py"]
-    } else {
-        vec!["python3", "python"]
-    };
+    let py_candidates: Vec<&str> = vec!["python3", "python"];
     let probe = "import sys, torch; sys.exit(0 if torch.cuda.is_available() else 1)";
     for py in py_candidates {
         let ok = Command::new(py)
@@ -134,7 +122,7 @@ pub fn spawn_stress(intensity: u32) -> Result<(String, Child), String> {
             return Ok(("python+torch.cuda".to_string(), child));
         }
     }
-    for bin in ["gpu_burn", "gpu_burn.exe"] {
+    for bin in ["gpu_burn"] {
         if let Ok(child) = Command::new(bin)
             .arg("3600")
             .stdin(Stdio::null())

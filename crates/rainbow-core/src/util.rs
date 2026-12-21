@@ -63,19 +63,9 @@ pub fn platform_tag() -> &'static str {
     {
         "linux-arm64"
     }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        "windows-x64"
-    }
-    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-    {
-        "windows-arm64"
-    }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "aarch64")
+        all(target_os = "linux", target_arch = "aarch64")
     )))]
     {
         "unknown"
@@ -83,11 +73,7 @@ pub fn platform_tag() -> &'static str {
 }
 
 pub fn exe_suffix() -> &'static str {
-    if cfg!(windows) {
-        ".exe"
-    } else {
-        ""
-    }
+    ""
 }
 
 #[cfg(test)]

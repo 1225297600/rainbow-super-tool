@@ -19,6 +19,7 @@ pub enum Cmd {
     RefreshPlugins,
     RefreshIndex,
     InstallPlugin(String),
+    InstallPluginFile(String),
     UninstallPlugin(String),
     PluginAction {
         id: String,
@@ -39,6 +40,7 @@ pub enum Msg {
     Installed(String),
     Uninstalled(String),
     ActionResult {
+        id: String,
         name: String,
         result: Result<serde_json::Value, String>,
     },
@@ -187,8 +189,22 @@ impl Worker {
                     let _ = tx.send(Msg::Plugins(manager::installed()));
                 });
             }
+            Cmd::InstallPluginFile(path) => {
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    match manager::install_from_file(std::path::Path::new(&path), "gui") {
+                        Ok(m) => {
+                            let _ = tx.send(Msg::Installed(m.id));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Msg::Error(e));
+                        }
+                    }
+                    let _ = tx.send(Msg::Plugins(manager::installed()));
+                });
+            }
             Cmd::UninstallPlugin(id) => {
-                // Stop the plugin process before deleting files (Windows locks exes).
+                // Stop the plugin process before deleting its files.
                 self.shutdown_sub(&id);
                 match manager::uninstall(&id, "gui") {
                     Ok(()) => {
@@ -220,7 +236,11 @@ impl Worker {
                         audit::log("gui", audit_action, &id, "error", e);
                     }
                 }
-                let _ = self.tx.send(Msg::ActionResult { name, result });
+                let _ = self.tx.send(Msg::ActionResult {
+                    id: id.clone(),
+                    name,
+                    result,
+                });
                 let _ = self.tx.send(Msg::Logs(audit::tail(500)));
                 if self.subs.contains_key(&id) {
                     self.poll_id(&id);

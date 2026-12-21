@@ -1,4 +1,4 @@
-//! Blocking HTTP GET helper (ureq + rustls, so no OpenSSL on Windows).
+//! Blocking HTTP GET helper (ureq + rustls, no system OpenSSL needed).
 //!
 //! Proxy: `RBST_PROXY` > `HTTPS_PROXY`/`https_proxy` > `ALL_PROXY`/`all_proxy`
 //! > `HTTP_PROXY`/`http_proxy`. (ureq's own `try_proxy_from_env` is off unless

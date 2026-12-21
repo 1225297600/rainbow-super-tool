@@ -1,0 +1,8 @@
+id = "boot-log"
+name = "Boot History"
+version = "0.4.0"
+description = "Recent boot / restart times with each boot's journal logs"
+protocol = 2
+exec = "bin/rainbow-plugin-boot-log"
+kind = "view"
+default = false

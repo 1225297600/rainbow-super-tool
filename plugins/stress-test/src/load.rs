@@ -141,7 +141,7 @@ pub fn spawn_disk(
 pub fn spawn_latency(shared: &Arc<Shared>) -> JoinHandle<()> {
     let sh = Arc::clone(shared);
     thread::spawn(move || {
-        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let null = "/dev/null";
         let mut sink = OpenOptions::new().write(true).open(null).ok();
         let payload = [0u8; 8];
         while !sh.stop.load(Ordering::Relaxed) {

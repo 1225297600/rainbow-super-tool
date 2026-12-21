@@ -10,4 +10,4 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Plugin wire-protocol version. A plugin whose manifest says anything else is
 /// refused at install/load time instead of failing in a confusing way later.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;

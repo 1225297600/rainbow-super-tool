@@ -528,6 +528,7 @@ impl StressPlugin {
                 },
             ],
             charts,
+            ..View::default()
         }
     }
 }

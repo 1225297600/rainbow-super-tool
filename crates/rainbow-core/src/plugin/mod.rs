@@ -1,5 +1,5 @@
 //! Plugin system (scheme B): an external executable + `plugin.toml` + JSON-RPC
-//! over stdio. Versioned by `protocol = 1`.
+//! over stdio. Versioned by `protocol = 2` (older protocol 1 plugins are rejected).
 
 pub mod index;
 pub mod manager;

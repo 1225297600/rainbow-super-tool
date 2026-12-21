@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN_CLI = ROOT / "target" / "debug" / "rbt"
 BIN_GUI = ROOT / "target" / "debug" / "rainbow-super-tool"
 BUNDLED = ROOT / "target" / "bundled"
+PACKAGES = ROOT / "target" / "plugin-packages"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 CLEAN_ENV_KEYS = [
@@ -91,7 +92,7 @@ class MockServer:
     FAKE_FORMAT = "fake-installer-check:v1"
 
     def __init__(self, rbtp_dir: Path | None = None, fake_size: int = 1_500_000):
-        self.rbtp_dir = rbtp_dir or BUNDLED
+        self.rbtp_dir = rbtp_dir or PACKAGES
         size = fake_size
         seed = hashlib.sha256(b"rbt-test-installer").digest()
         blocks = []
@@ -178,6 +179,8 @@ class MockServer:
         for pid, name, desc in [
             ("stress-test", "Stress Test", "CPU / GPU / disk / memory stress"),
             ("system-info", "System Info", "Hardware, resources, OS and network"),
+            ("device-tree", "Device Tree", "Reverse-engineer the live device tree and export .dts"),
+            ("boot-log", "Boot History", "Recent boot / restart times with journal logs"),
         ]:
             f = self.rbtp_dir / f"{pid}-host.rbtp"
             if not f.exists():
@@ -189,7 +192,7 @@ class MockServer:
             # can verify that only this platform's entries are shown.
             for plat, pkg in [
                 ("linux-x64", f"{pid}.rbtp"),
-                ("windows-x64", f"{pid}.rbtp"),
+                ("linux-arm64", f"{pid}.rbtp"),
             ]:
                 entries.append(
                     {
@@ -199,7 +202,7 @@ class MockServer:
                         "description": desc,
                         "url": f"{base}/{pkg}",
                         "sha256": sha,
-                        "protocol": 1,
+                        "protocol": 2,
                         "platform": plat,
                     }
                 )
@@ -220,8 +223,8 @@ class MockServer:
                     "sha256": sha,
                 },
                 {
-                    "platform": "windows-x64",
-                    "name": "fake-setup.exe",
+                    "platform": "linux-arm64",
+                    "name": "fake-arm.deb",
                     "url": f"{base}/fake.deb",
                     "sha256": sha,
                 },
@@ -231,6 +234,19 @@ class MockServer:
     def close(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+def install_plugin_file(data_dir: Path, plugin_id: str):
+    """Install a plugin from the locally built .rbtp (test setup helper)."""
+    env = clean_env(RBST_DATA_DIR=str(data_dir), RBST_BUNDLED_DIR=str(BUNDLED))
+    subprocess.run(
+        [str(BIN_CLI), "plugin", "install-file", str(PACKAGES / f"{plugin_id}-host.rbtp"), "--yes"],
+        env=env,
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 class TuiSession:

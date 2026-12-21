@@ -24,9 +24,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from testlib import (  # noqa: E402
     BIN_GUI,
     BUNDLED,
+    PACKAGES,
     ROOT,
     MockServer,
     clean_env,
+    install_plugin_file,
     wait_until,
 )
 
@@ -129,6 +131,24 @@ def close_window(win):
     d.flush()
 
 
+def focus_window(win):
+    win.set_input_focus(X.RevertToParent, X.CurrentTime)
+    d.sync()
+    time.sleep(0.2)
+
+
+def type_text(text: str):
+    names = {" ": "space", "/": "slash", "-": "minus", ".": "period", "_": "underscore"}
+    for ch in text:
+        ks = XK.string_to_keysym(names.get(ch, ch))
+        kc = d.keysym_to_keycode(ks)
+        xtest.fake_input(d, X.KeyPress, kc)
+        d.sync()
+        xtest.fake_input(d, X.KeyRelease, kc)
+        d.sync()
+        time.sleep(0.012)
+
+
 def plugin_procs(data_dir: Path, plugin_id: str) -> int:
     needle = str(data_dir).encode()
     needle2 = f"plugins/{plugin_id}".encode()
@@ -168,6 +188,9 @@ def main() -> int:
     srv = MockServer()
     app = None
     try:
+        # only system-info is bundled by default; install stress-test from the
+        # local package so two plugin rows exist (stress-test, system-info)
+        install_plugin_file(data, "stress-test")
         app = launch(data, srv)
         main_win = wait_window("Rainbow Super Tool", 12)
         check(main_win is not None, "GUI main window launches")
@@ -213,6 +236,78 @@ def main() -> int:
         app = launch(data, srv)
         zh = wait_window("彩虹超级工具箱", 12)
         check(zh is not None, "next launch starts in Chinese from saved setting")
+        app.terminate()
+        try:
+            app.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            app.kill()
+        time.sleep(0.5)
+
+        # ---- install plugin from file (GUI: path input + confirm modal) ----
+        data_f = Path(tempfile.mkdtemp(prefix="rbt-test-gui-file-"))
+        try:
+            install_plugin_file(data_f, "system-info")  # seeds bundled system-info only
+            app = launch(data_f, srv)
+            winf = wait_window("Rainbow Super Tool", 12)
+            check(winf is not None, "GUI launches for file-install test")
+            if winf is not None:
+                wf, tf = winf
+                oxf, oyf = origin(wf)
+                focus_window(wf)
+                time.sleep(0.4)
+                click(oxf + 270, oyf + 221)  # path input (only system-info installed)
+                type_text(str(PACKAGES / "stress-test-host.rbtp"))
+                time.sleep(0.3)
+                click(oxf + 600, oyf + 221)  # Install from file button
+                time.sleep(0.6)
+                click(oxf + 465, oyf + 443)  # Confirm in the modal
+                ok = wait_until(lambda: (data_f / "plugins" / "stress-test" / "bin").exists(), 10)
+                check(ok, "GUI installs plugin from a local .rbtp file", str(list((data_f / "plugins").glob("*"))))
+            app.terminate()
+            try:
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                app.kill()
+            time.sleep(0.5)
+        finally:
+            shutil.rmtree(data_f, ignore_errors=True)
+
+        # ---- generic plugin windows: device-tree + boot-log ----
+        data_g = Path(tempfile.mkdtemp(prefix="rbt-test-gui-plug-"))
+        try:
+            install_plugin_file(data_g, "device-tree")
+            install_plugin_file(data_g, "boot-log")
+            dt = data_g / "dtfixture"
+            (dt / "node@0").mkdir(parents=True)
+            (dt / "model").write_bytes(b"test,board\x00")
+            (dt / "compatible").write_bytes(b"acme,testboard\x00")
+            (dt / "node@0" / "status").write_bytes(b"okay\x00")
+            app = launch(data_g, srv, {"RBST_PAGE": "device-tree", "RBST_DT_DIR": str(dt)})
+            dt_win = wait_window("Device Tree (DTS)", 12)
+            check(dt_win is not None, "device-tree plugin opens in its own GUI window", str(find_windows("Rainbow")))
+            check(wait_until(lambda: plugin_procs(data_g, "device-tree") >= 1, 5), "device-tree plugin process is running")
+            if dt_win is not None:
+                close_window(dt_win[0])
+                wait_until(lambda: not find_windows("Device Tree (DTS)"), 5)
+            app.terminate()
+            try:
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                app.kill()
+            time.sleep(0.5)
+
+            app = launch(data_g, srv, {"RBST_PAGE": "boot-log"})
+            bl_win = wait_window("Boot History (journalctl)", 12)
+            check(bl_win is not None, "boot-log plugin opens in its own GUI window")
+            check(wait_until(lambda: plugin_procs(data_g, "boot-log") >= 1, 5), "boot-log plugin process is running")
+            app.terminate()
+            try:
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                app.kill()
+            time.sleep(0.5)
+        finally:
+            shutil.rmtree(data_g, ignore_errors=True)
     finally:
         if app is not None and app.poll() is None:
             app.terminate()

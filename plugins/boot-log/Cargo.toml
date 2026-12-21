@@ -1,0 +1,16 @@
+[package]
+name = "rainbow-plugin-boot-log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Plugin: list recent boots / restart times and browse each boot's journal logs"
+
+[[bin]]
+name = "rainbow-plugin-boot-log"
+path = "src/main.rs"
+
+[dependencies]
+rainbow-core = { path = "../../crates/rainbow-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }

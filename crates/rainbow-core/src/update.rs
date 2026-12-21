@@ -184,7 +184,7 @@ mod tests {
             }],
         };
         assert!(asset_for_platform(&info, "linux-x64").is_some());
-        assert!(asset_for_platform(&info, "windows-x64").is_none());
+        assert!(asset_for_platform(&info, "linux-arm64").is_none());
     }
 
     #[test]
