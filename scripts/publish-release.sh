@@ -63,7 +63,7 @@ print(f"""## Rainbow Super Tool v{v}
 - 图形界面（Linux）：`sudo apt install ./rainbow-super-tool_{v}_amd64.deb`；便携版 `rainbow-super-tool-{v}-linux-x64.tar.gz`
 - 命令行（Linux）：`sudo apt install ./rbt_{v}_amd64.deb`；便携版 `rbt-{v}-linux-x64.tar.gz`
 - 其他插件（压力测试 / 设备树 / 启动记录）：在「插件」页从索引安装，或下载对应的 `<id>-{v}-linux-x64.rbtp`，用 `rbt plugin install-file <path> --yes` 安装
-"""
+""")
 PY
 )"
   BODY="$(python3 -c 'import json,sys; print(json.dumps({"tag_name": sys.argv[1], "name": "Rainbow Super Tool " + sys.argv[1], "body": sys.stdin.read(), "draft": False, "prerelease": False}))' "$TAG" <<<"$NOTES")"
