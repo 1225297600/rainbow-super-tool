@@ -46,7 +46,7 @@ stage_common() {
   for id in "${PLUGIN_IDS[@]}"; do
     mkdir -p "$stage/docs/plugins/$id"
     cp "plugins/$id/README.md" "$stage/docs/plugins/$id/README.md"
-    if [[ "$id" == "$(BUNDLED_IDS[0])" ]] || [[ " ${BUNDLED_IDS[*]} " == *" $id "* ]]; then
+    if [[ "$id" == "${BUNDLED_IDS[0]}" ]] || [[ " ${BUNDLED_IDS[*]} " == *" $id "* ]]; then
       mkdir -p "$stage/plugins/$id"
       cp "plugins/$id/README.md" "$stage/plugins/$id/README.md"
     fi

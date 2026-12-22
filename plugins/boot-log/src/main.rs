@@ -1,14 +1,22 @@
 //! Boot History plugin: lists recent boots (start / end = restart times) from
 //! `journalctl --list-boots` and lets the user open one boot to read its
-//! journal logs (`journalctl -b <idx>`).
+//! journal logs (`journalctl -b <idx>`), newest line first and colourised by
+//! syslog priority.
 
 use rainbow_core::plugin::sdk::{serve, Handler};
 use rainbow_core::view::{Row, Section, View, ViewAction, ViewItem};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
 const MAX_BOOTS: usize = 12;
 const LOG_LINES: usize = 800;
 const LOG_LINE_CHARS: usize = 400;
+
+const C_RED: &str = "\x1b[38;2;255;45;85m";
+const C_ORANGE: &str = "\x1b[38;2;255;149;0m";
+const C_GREEN: &str = "\x1b[38;2;52;199;89m";
+const C_GRAY: &str = "\x1b[38;2;138;138;138m";
+const C_RESET: &str = "\x1b[0m";
 
 #[derive(Clone, Debug, PartialEq)]
 struct Boot {
@@ -72,6 +80,239 @@ fn run_journalctl(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+// ---------- journal JSON parsing / formatting ----------
+
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    ts_us: i64,
+    priority: u8,
+    host: String,
+    ident: String,
+    message: String,
+}
+
+fn parse_json_entry(line: &str) -> Option<Entry> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let ts_us = v
+        .get("__REALTIME_TIMESTAMP")
+        .and_then(|x| x.as_str())
+        .and_then(|s| s.parse::<i64>().ok())?;
+    let priority = v
+        .get("PRIORITY")
+        .and_then(|p| {
+            p.as_str()
+                .map(|s| s.to_string())
+                .or_else(|| p.as_u64().map(|n| n.to_string()))
+        })
+        .and_then(|s| s.parse::<u8>().ok())
+        .unwrap_or(5);
+    let host = v
+        .get("_HOSTNAME")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let ident = v
+        .get("SYSLOG_IDENTIFIER")
+        .and_then(|x| x.as_str())
+        .or_else(|| v.get("_COMM").and_then(|x| x.as_str()))
+        .unwrap_or("-")
+        .to_string();
+    let message = v
+        .get("MESSAGE")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some(Entry {
+        ts_us,
+        priority,
+        host,
+        ident,
+        message,
+    })
+}
+
+/// Local UTC offset in seconds (from `date +%z`; 0 when unavailable).
+fn local_offset_secs() -> i64 {
+    static OFF: OnceLock<i64> = OnceLock::new();
+    *OFF.get_or_init(|| {
+        std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| parse_offset(s.trim()))
+            .unwrap_or(0)
+    })
+}
+
+fn parse_offset(s: &str) -> Option<i64> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 5 {
+        return None;
+    }
+    let sign = match bytes[0] {
+        b'+' => 1i64,
+        b'-' => -1i64,
+        _ => return None,
+    };
+    let hh: i64 = s[1..3].parse().ok()?;
+    let mm: i64 = s[3..5].parse().ok()?;
+    Some(sign * (hh * 3600 + mm * 60))
+}
+
+/// Days since Unix epoch → (year, month, day), Howard Hinnant's algorithm.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn format_local_iso(usec: i64, off_secs: i64) -> String {
+    let total = usec.div_euclid(1_000_000) + off_secs;
+    let days = total.div_euclid(86_400);
+    let secs = total.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    let sign = if off_secs < 0 { '-' } else { '+' };
+    let ao = off_secs.abs();
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}{:02}",
+        y,
+        m,
+        d,
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60,
+        sign,
+        ao / 3600,
+        (ao % 3600) / 60
+    )
+}
+
+fn priority_color(p: u8) -> &'static str {
+    match p {
+        0..=3 => C_RED,
+        4 => C_ORANGE,
+        5 => "",
+        6..=7 => C_GRAY,
+        _ => "",
+    }
+}
+
+/// Strip control characters (except tab) so a log line cannot break the
+/// terminal frame or inject its own escape sequences.
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c == '\t' {
+                ' '
+            } else if (c as u32) < 0x20 || c as u32 == 0x7f {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() > max {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    } else {
+        s.to_string()
+    }
+}
+
+fn paint(color: &str, line: &str) -> String {
+    if color.is_empty() {
+        line.to_string()
+    } else {
+        format!("{color}{line}{C_RESET}")
+    }
+}
+
+fn format_entry(e: &Entry, off_secs: i64) -> String {
+    let ts = format_local_iso(e.ts_us, off_secs);
+    let ident = if e.host.is_empty() {
+        e.ident.clone()
+    } else {
+        format!("{} {}", e.host, e.ident)
+    };
+    let raw = sanitize(&format!("{ts} {ident}: {}", e.message));
+    paint(
+        priority_color(e.priority),
+        &truncate_chars(&raw, LOG_LINE_CHARS),
+    )
+}
+
+/// Keyword-based colouring used only when `journalctl -o json` is unavailable.
+fn heuristic_color(line: &str) -> &'static str {
+    let l = line.to_ascii_lowercase();
+    if [
+        "error", "err=", "fail", "fatal", "panic", "denied", "segfault", "critical", "oom-kill",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+    {
+        C_RED
+    } else if ["warn", "deprecated", "timeout", "timed out", "retry"]
+        .iter()
+        .any(|k| l.contains(k))
+    {
+        C_ORANGE
+    } else if [
+        "started",
+        "reached target",
+        "listening",
+        "succeeded",
+        "finished",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+    {
+        C_GREEN
+    } else {
+        ""
+    }
+}
+
+/// Turn raw journal JSON output into newest-first coloured lines.
+fn lines_from_json(text: &str) -> Option<Vec<String>> {
+    let mut entries: Vec<Entry> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        entries.push(parse_json_entry(line)?);
+    }
+    entries.reverse(); // newest first
+    let off = local_offset_secs();
+    Some(entries.iter().map(|e| format_entry(e, off)).collect())
+}
+
+/// Fallback: newest-first lines from `short-iso` output with heuristic colour.
+fn lines_from_short_iso(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|l| truncate_chars(&sanitize(l), LOG_LINE_CHARS))
+        .collect();
+    lines.reverse();
+    lines
+        .into_iter()
+        .map(|l| {
+            let c = heuristic_color(&l);
+            paint(c, &l)
+        })
+        .collect()
+}
+
 struct BootLogPlugin {
     boots: Result<Vec<Boot>, String>,
     /// Selected boot index; `None` shows the boot list.
@@ -110,31 +351,34 @@ impl BootLogPlugin {
     }
 
     fn load_logs(&mut self, idx: i64) {
-        let mut args: Vec<String> = vec![
-            "-b".into(),
-            idx.to_string(),
-            "-o".into(),
-            "short-iso".into(),
-            "--no-pager".into(),
-            "-n".into(),
-            LOG_LINES.to_string(),
-        ];
+        let idx_s = idx.to_string();
+        let n_s = LOG_LINES.to_string();
+        let mut json_args: Vec<&str> = vec!["-b", &idx_s, "-o", "json", "--no-pager", "-n", &n_s];
         if self.errors_only {
-            args.push("-p".into());
-            args.push("err".into());
+            json_args.push("-p");
+            json_args.push("err");
         }
-        let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        self.logs = run_journalctl(&argv).map(|text| {
-            text.lines()
-                .map(|l| {
-                    if l.chars().count() > LOG_LINE_CHARS {
-                        format!("{}…", l.chars().take(LOG_LINE_CHARS).collect::<String>())
-                    } else {
-                        l.to_string()
-                    }
-                })
-                .collect()
-        });
+        let json_res = run_journalctl(&json_args);
+        if let Ok(text) = &json_res {
+            if let Some(lines) = lines_from_json(text) {
+                self.logs = Ok(lines);
+                return;
+            }
+        }
+        // Fallback to short-iso lines (heuristic colouring) if JSON output is
+        // unsupported/failed. Surface the json error only if this also fails.
+        let mut args: Vec<&str> = vec!["-b", &idx_s, "-o", "short-iso", "--no-pager", "-n", &n_s];
+        if self.errors_only {
+            args.push("-p");
+            args.push("err");
+        }
+        self.logs = match run_journalctl(&args) {
+            Ok(text) => Ok(lines_from_short_iso(&text)),
+            Err(e) => Err(match json_res {
+                Err(je) => je,
+                Ok(_) => e,
+            }),
+        };
     }
 
     fn build_view(&self) -> View {
@@ -222,6 +466,7 @@ impl BootLogPlugin {
             label: self.t("Refresh boot list", "刷新启动列表").into(),
             key: "f".into(),
             input: String::new(),
+            prompt: false,
         });
         view
     }
@@ -267,6 +512,21 @@ impl BootLogPlugin {
             note: String::new(),
         });
         rows.push(Row {
+            label: self.t("Order", "排序").into(),
+            value: self.t("newest line first", "最新日志在最上面").to_string(),
+            note: String::new(),
+        });
+        rows.push(Row {
+            label: self.t("Colors", "颜色").into(),
+            value: self
+                .t(
+                    "red = err and above, orange = warning, gray = debug",
+                    "红 = err 及以上，橙 = 警告(warning)，灰 = 调试(debug)",
+                )
+                .to_string(),
+            note: String::new(),
+        });
+        rows.push(Row {
             label: self.t("Lines", "行数").into(),
             value: match &self.logs {
                 Ok(l) => format!("{} ({} {})", l.len(), self.t("last", "最近"), LOG_LINES),
@@ -301,6 +561,7 @@ impl BootLogPlugin {
             label: self.t("Back to boot list", "返回启动列表").into(),
             key: "b".into(),
             input: String::new(),
+            prompt: false,
         });
         view.actions.push(ViewAction {
             id: "errors".into(),
@@ -311,12 +572,14 @@ impl BootLogPlugin {
             },
             key: "e".into(),
             input: String::new(),
+            prompt: false,
         });
         view.actions.push(ViewAction {
             id: "reload".into(),
             label: self.t("Reload logs", "刷新日志").into(),
             key: "g".into(),
             input: String::new(),
+            prompt: false,
         });
         view
     }
@@ -445,5 +708,72 @@ mod tests {
         let boots = parse_list_boots(text);
         assert_eq!(boots.len(), 1);
         assert_eq!(boots[0].idx, 0);
+    }
+
+    #[test]
+    fn parses_json_entry_and_colors_by_priority() {
+        let line = r#"{"__REALTIME_TIMESTAMP":"1797933171361028","PRIORITY":"3","_HOSTNAME":"board","SYSLOG_IDENTIFIER":"kernel","MESSAGE":"something failed"}"#;
+        let e = parse_json_entry(line).unwrap();
+        assert_eq!(e.priority, 3);
+        assert_eq!(e.host, "board");
+        assert_eq!(e.ident, "kernel");
+        assert_eq!(e.message, "something failed");
+        assert_eq!(priority_color(3), C_RED);
+        assert_eq!(priority_color(4), C_ORANGE);
+        assert_eq!(priority_color(5), "");
+        assert_eq!(priority_color(7), C_GRAY);
+        // 2026-12-22T17:52:51+0800 for that timestamp
+        let out = format_entry(&e, 8 * 3600);
+        assert!(out.starts_with(C_RED));
+        assert!(out.contains("2026-12-22T17:52:51+0800 board kernel: something failed"));
+        assert!(out.ends_with(C_RESET));
+    }
+
+    #[test]
+    fn json_lines_are_reversed_newest_first() {
+        let text = concat!(
+            r#"{"__REALTIME_TIMESTAMP":"1000000","PRIORITY":"6","_HOSTNAME":"h","SYSLOG_IDENTIFIER":"a","MESSAGE":"older"}"#,
+            "\n",
+            r#"{"__REALTIME_TIMESTAMP":"2000000","PRIORITY":"6","_HOSTNAME":"h","SYSLOG_IDENTIFIER":"a","MESSAGE":"newer"}"#,
+            "\n"
+        );
+        let lines = lines_from_json(text).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("newer"));
+        assert!(lines[1].contains("older"));
+        assert!(lines[0].contains(C_GRAY));
+        // Garbage is rejected so the caller can fall back to short-iso.
+        assert!(lines_from_json("not json").is_none());
+    }
+
+    #[test]
+    fn short_iso_fallback_reverses_and_heuristics() {
+        let text =
+            "2026-12-22T10:00:00+0800 h kernel: old\n2026-12-22T10:00:01+0800 h app: ERROR bad\n";
+        let lines = lines_from_short_iso(text);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("ERROR bad"));
+        assert!(lines[0].starts_with(C_RED));
+        assert!(lines[1].contains("old"));
+    }
+
+    #[test]
+    fn formats_local_time_and_sanitizes() {
+        assert_eq!(parse_offset("+0800"), Some(8 * 3600));
+        assert_eq!(parse_offset("-0530"), Some(-(5 * 3600 + 1800)));
+        assert_eq!(parse_offset("bad"), None);
+        assert_eq!(format_local_iso(0, 0), "1970-01-01T00:00:00+0000");
+        assert_eq!(format_local_iso(0, 8 * 3600), "1970-01-01T08:00:00+0800");
+        assert_eq!(sanitize("a\x1b[31mb\nc"), "a [31mb c");
+        let e = Entry {
+            ts_us: 0,
+            priority: 5,
+            host: String::new(),
+            ident: "x".into(),
+            message: "plain".into(),
+        };
+        let s = format_entry(&e, 0);
+        assert!(!s.contains('\x1b'));
+        assert!(s.contains("1970-01-01T00:00:00+0000 x: plain"));
     }
 }

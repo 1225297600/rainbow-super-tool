@@ -91,6 +91,21 @@ enum UpdateJobMsg {
     DownloadDone(Result<String, String>),
 }
 
+/// Background plugin-management job messages (index fetch / install run off
+/// the event loop so the UI never freezes waiting for a network call).
+enum PluginJobMsg {
+    IndexDone(Result<Vec<IndexEntry>, String>),
+    InstallDone(String, Result<rainbow_core::PluginManifest, String>),
+}
+
+/// Text prompt for a plugin view action that requires the user to type an
+/// input (e.g. opening a `.dtb` file).
+struct ViewPrompt {
+    action: String,
+    label: String,
+    buf: String,
+}
+
 struct App {
     page: Page,
     sel: usize,
@@ -108,7 +123,9 @@ struct App {
     update_result: Option<String>,
     update_job: Option<Receiver<UpdateJobMsg>>,
     update_progress: Option<(u64, Option<u64>)>,
+    plugin_job: Option<Receiver<PluginJobMsg>>,
     confirm: Option<ConfirmState>,
+    view_prompt: Option<ViewPrompt>,
     quit: bool,
     // generic plugin-view interaction state
     view_cursor: usize,
@@ -142,7 +159,9 @@ impl App {
             update_result: None,
             update_job: None,
             update_progress: None,
+            plugin_job: None,
             confirm: None,
+            view_prompt: None,
             quit: false,
             view_cursor: 0,
             view_item_ids: Vec::new(),
@@ -272,7 +291,7 @@ impl App {
                 return Ok(());
             }
             // wait for a key, but wake up in time to refresh the live view
-            let timeout = if self.update_job.is_some() {
+            let timeout = if self.update_job.is_some() || self.plugin_job.is_some() {
                 Duration::from_millis(150)
             } else if matches!(self.page, Page::View(_)) && !self.paused {
                 Duration::from_millis(self.refresh_ms.clamp(200, 2000))
@@ -286,6 +305,35 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    fn handle_plugin_job(&mut self, msg: PluginJobMsg) {
+        match msg {
+            PluginJobMsg::IndexDone(r) => match r {
+                Ok(v) => {
+                    self.set_status(
+                        format!("{} {}", t("Index loaded:", "索引已加载："), v.len()),
+                        false,
+                    );
+                    self.index = Some(Ok(v));
+                }
+                Err(e) => {
+                    self.set_status(e.clone(), true);
+                    self.index = Some(Err(e));
+                }
+            },
+            PluginJobMsg::InstallDone(id, r) => match r {
+                Ok(m) => {
+                    self.set_status(
+                        format!("{} {} v{}", t("Installed", "已安装"), m.id, m.version),
+                        false,
+                    );
+                    let _ = id;
+                    self.start_index_fetch(None);
+                }
+                Err(e) => self.set_status(e, true),
+            },
         }
     }
 
@@ -307,6 +355,19 @@ impl App {
     }
 
     fn tick(&mut self) {
+        // background plugin-management job (index fetch / install)
+        if let Some(rx) = &self.plugin_job {
+            match rx.try_recv() {
+                Ok(msg) => {
+                    self.plugin_job = None;
+                    self.handle_plugin_job(msg);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.plugin_job = None;
+                }
+            }
+        }
         // background update job (check / download) progress + completion
         if let Some(rx) = &self.update_job {
             let mut finished = false;
@@ -380,6 +441,10 @@ impl App {
         }
         if self.confirm.is_some() {
             self.on_confirm_key(code);
+            return;
+        }
+        if self.view_prompt.is_some() {
+            self.on_view_prompt_key(code);
             return;
         }
         if !matches!(self.page, Page::InstallFile)
@@ -548,12 +613,20 @@ impl App {
                         .cloned()
                 });
                 if let Some(a) = act {
-                    let arg = if a.input.is_empty() {
-                        json!({})
+                    if a.prompt {
+                        self.view_prompt = Some(ViewPrompt {
+                            action: a.id.clone(),
+                            label: a.label.clone(),
+                            buf: a.input.clone(),
+                        });
                     } else {
-                        json!({ "path": a.input })
-                    };
-                    self.plugin_action(&a.id, arg);
+                        let arg = if a.input.is_empty() {
+                            json!({})
+                        } else {
+                            json!({ "path": a.input })
+                        };
+                        self.plugin_action(&a.id, arg);
+                    }
                 } else if c == 'p' {
                     self.paused = !self.paused;
                     self.set_status(
@@ -574,6 +647,36 @@ impl App {
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(10),
             KeyCode::PageDown => self.scroll += 10,
             _ => {}
+        }
+    }
+
+    /// Keys while the plugin-action text prompt is open (e.g. `.dtb` path).
+    fn on_view_prompt_key(&mut self, code: KeyCode) {
+        let Some(mut p) = self.view_prompt.take() else {
+            return;
+        };
+        match code {
+            KeyCode::Esc => {
+                self.set_status(t("Cancelled", "已取消").to_string(), false);
+            }
+            KeyCode::Backspace => {
+                p.buf.pop();
+                self.view_prompt = Some(p);
+            }
+            KeyCode::Enter => {
+                let buf = p.buf.trim().to_string();
+                if buf.is_empty() {
+                    self.set_status(t("Enter a value first", "请先输入内容").to_string(), true);
+                    self.view_prompt = Some(p);
+                } else {
+                    self.plugin_action(&p.action, json!({ "path": buf }));
+                }
+            }
+            KeyCode::Char(c) => {
+                p.buf.push(c);
+                self.view_prompt = Some(p);
+            }
+            _ => self.view_prompt = Some(p),
         }
     }
 
@@ -813,8 +916,25 @@ impl App {
     }
 
     fn refresh_index(&mut self) {
+        self.start_index_fetch(Some(
+            t("Loading plugin index…", "正在加载插件索引…").to_string(),
+        ));
+    }
+
+    /// Fetch the plugin index on a background thread; `msg` (if any) goes to
+    /// the status bar while the request is in flight.
+    fn start_index_fetch(&mut self, msg: Option<String>) {
         let s = settings::load();
-        self.index = Some(pindex::fetch(&s).map(|i| i.plugins));
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = pindex::fetch(&s).map(|i| i.plugins);
+            let _ = tx.send(PluginJobMsg::IndexDone(r));
+        });
+        self.plugin_job = Some(rx);
+        self.index = None;
+        if let Some(m) = msg {
+            self.set_status(m, false);
+        }
     }
 
     fn index_entries(&self) -> Vec<IndexEntry> {
@@ -844,11 +964,10 @@ impl App {
                         req,
                         input: String::new(),
                         prompt: format!(
-                            "{} {} v{} ({})",
+                            "{} {} v{} ?",
                             t("Install plugin", "安装插件"),
                             e.id,
-                            e.version,
-                            e.url
+                            e.version
                         ),
                         pending: Pending::PluginInstall(e.id.clone()),
                     });
@@ -1144,16 +1263,15 @@ impl App {
         let s = settings::load();
         match c.pending {
             Pending::PluginInstall(id) => {
-                match pindex::install_from_index(&s, &id, Self::actor()) {
-                    Ok(m) => {
-                        self.set_status(
-                            format!("{} {} v{}", t("Installed", "已安装"), m.id, m.version),
-                            false,
-                        );
-                        self.refresh_index();
-                    }
-                    Err(e) => self.set_status(e, true),
-                }
+                let s = s.clone();
+                let id2 = id.clone();
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let r = pindex::install_from_index(&s, &id2, Self::actor());
+                    let _ = tx.send(PluginJobMsg::InstallDone(id2, r));
+                });
+                self.plugin_job = Some(rx);
+                self.set_status(format!("{} {}…", t("Installing", "正在安装"), id), false);
             }
             Pending::PluginUninstall(id) => match manager::uninstall(&id, Self::actor()) {
                 Ok(()) => {
@@ -1269,7 +1387,28 @@ impl App {
         rows.push(format!("{BOLD}{}{RESET}", accent()) + &title + RESET);
         rows.push("─".repeat(w.min(200)));
 
-        let body_h = h.saturating_sub(5);
+        // Bottom block: modal confirm / plugin-action prompt (always fully
+        // visible, 2 fixed rows) or the single-row key hint.
+        let confirm_rows: Vec<String> = if let Some(c) = &self.confirm {
+            self.confirm_lines(c)
+        } else if let Some(p) = &self.view_prompt {
+            vec![
+                format!("{REV}{BOLD} {}: {}▏ {RESET}", p.label, p.buf),
+                format!(
+                    "{REV}{BOLD} Enter = {}   Esc = {} {RESET}",
+                    t("OK", "确定"),
+                    t("Cancel", "取消")
+                ),
+            ]
+        } else {
+            Vec::new()
+        };
+        let bottom_rows = if confirm_rows.is_empty() {
+            1
+        } else {
+            confirm_rows.len()
+        };
+        let body_h = h.saturating_sub(4 + bottom_rows);
         match self.page {
             Page::Main => self.render_main(&mut rows, w, body_h),
             Page::View(_) => self.render_view(&mut rows, w, body_h),
@@ -1296,32 +1435,9 @@ impl App {
         };
         rows.push(format!(" {sc}{}{RESET}", self.status));
 
-        // confirmation prompt (modal, inside the bottom bar)
-        if let Some(c) = &self.confirm {
-            let simple = matches!(c.req, Requirement::Simple);
-            let line = if simple {
-                format!(
-                    "{BOLD}{}{RESET} {}  [{BOLD}y{RESET}] {} / [{BOLD}n{RESET}] {}",
-                    warn_col(),
-                    c.prompt,
-                    t("yes", "是"),
-                    t("no", "否")
-                )
-            } else {
-                format!(
-                    "{BOLD}{}{RESET} {}\n {} [{BOLD}{}{RESET}] {} ({})",
-                    err_col(),
-                    c.prompt,
-                    t(
-                        "Type the confirmation token and press Enter:",
-                        "请输入确认词并回车："
-                    ),
-                    c.req_token_placeholder(),
-                    c.input,
-                    t("waiting", "等待确认")
-                )
-            };
-            rows.push(line);
+        // confirmation prompt / action input prompt (modal, fixed bottom rows)
+        if !confirm_rows.is_empty() {
+            rows.extend(confirm_rows);
         } else {
             let hint = match self.page {
                 Page::Main => format!(
@@ -1399,6 +1515,32 @@ impl App {
         }
         flat.truncate(h);
         flat.join("\r\n")
+    }
+
+    /// Two fixed rows describing the active confirmation prompt: the question
+    /// and an always-visible, reverse-video answer row (so it never gets cut
+    /// off by a long prompt or a narrow terminal).
+    fn confirm_lines(&self, c: &ConfirmState) -> Vec<String> {
+        match &c.req {
+            Requirement::Typed(tok) => vec![
+                format!("{BOLD}{}▌ {}{RESET}", err_col(), c.prompt),
+                format!(
+                    "{REV}{BOLD} {} [{tok}] {RESET}  {DIM}{}▏  Esc {}{RESET}",
+                    t("Type token and Enter:", "输入确认词并回车："),
+                    c.input,
+                    t("cancel", "取消")
+                ),
+            ],
+            _ => vec![
+                format!("{BOLD}{}▌ {}{RESET}", warn_col(), c.prompt),
+                format!(
+                    "{REV}{BOLD} [Y] {}   [N] {} {RESET}  {DIM}Esc {}{RESET}",
+                    t("Confirm", "确认"),
+                    t("Cancel", "取消"),
+                    t("cancel", "取消")
+                ),
+            ],
+        }
     }
 
     fn render_main(&self, rows: &mut Vec<String>, w: usize, h: usize) {
@@ -1832,6 +1974,7 @@ impl App {
 }
 
 impl ConfirmState {
+    #[allow(dead_code)]
     fn req_token_placeholder(&self) -> String {
         match &self.req {
             Requirement::Typed(tok) => format!("{BOLD}{}{RESET}", tok.clone()),

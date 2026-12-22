@@ -181,7 +181,8 @@ impl App {
                         match r {
                             Ok(v) => {
                                 if w.action_input.is_empty() {
-                                    if let Some(a) = v.actions.iter().find(|a| !a.input.is_empty())
+                                    if let Some(a) =
+                                        v.actions.iter().find(|a| !a.input.is_empty() || a.prompt)
                                     {
                                         w.action_input = a.input.clone();
                                     }
@@ -1250,7 +1251,8 @@ fn plugin_ui(
             if !view.actions.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     for a in &view.actions {
-                        if !a.input.is_empty() {
+                        let takes_input = !a.input.is_empty() || a.prompt;
+                        if takes_input {
                             ui.add(
                                 egui::TextEdit::singleline(&mut w.action_input)
                                     .desired_width(420.0),
@@ -1262,10 +1264,10 @@ fn plugin_ui(
                             a.label.clone()
                         };
                         if ui.button(label).clicked() {
-                            let arg = if a.input.is_empty() {
-                                serde_json::json!({})
-                            } else {
+                            let arg = if takes_input {
                                 serde_json::json!({ "path": w.action_input })
+                            } else {
+                                serde_json::json!({})
                             };
                             actions.push(WinAction::PluginAction {
                                 name: a.id.clone(),
@@ -1347,7 +1349,28 @@ fn plugin_ui(
             if !view.lines.is_empty() {
                 ui.add_space(4.0);
                 for l in &view.lines {
-                    ui.label(RichText::new(l).monospace().size(13.0));
+                    if l.contains('\x1b') {
+                        // Coloured plugin lines (ANSI SGR, e.g. journal priority).
+                        let mut job = egui::text::LayoutJob::default();
+                        for (text, color) in rainbow_core::ansi::parse_ansi(l) {
+                            let color = match color {
+                                Some((r, g, b)) => Color32::from_rgb(r, g, b),
+                                None => ui.visuals().text_color(),
+                            };
+                            job.append(
+                                &text,
+                                0.0,
+                                TextFormat {
+                                    font_id: FontId::monospace(13.0),
+                                    color,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        ui.label(job);
+                    } else {
+                        ui.label(RichText::new(l).monospace().size(13.0));
+                    }
                 }
             }
         });

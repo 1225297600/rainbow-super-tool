@@ -20,7 +20,7 @@ Rainbow Super Tool 的功能全部以插件形式提供。本指南面向想写�
 ```toml
 id = "device-tree"
 name = "Device Tree"
-version = "0.4.0"
+version = "0.4.1"
 description = "Reverse-engineer the live device tree (FDT) and export it as a .dts file"
 protocol = 2                      # 必须等于宿主的 protocol（目前为 2）
 exec = "bin/rainbow-plugin-device-tree"
@@ -38,7 +38,7 @@ default = false                   # true 才会随安装包附带（目前只有
 
 ```
 -> {"id":1,"method":"describe","params":{}}
--> {"id":2,"method":"poll","params":{"lang":"en","toolbox_version":"0.4.0","data_dir":"...","installed_plugins":1}}
+-> {"id":2,"method":"poll","params":{"lang":"en","toolbox_version":"0.4.1","data_dir":"...","installed_plugins":1}}
 -> {"id":3,"method":"action","params":{"name":"select","arg":{"item":"0"}}}
 -> {"id":4,"method":"shutdown","params":{}}
 
@@ -101,7 +101,7 @@ default = false                   # true 才会随安装包附带（目前只有
 
 - 语言：用 `lang` 参数决定返回中文还是英文文本（可参考 `rainbow_core::i18n::{set_zh, t}`）
 - 没有数据时各可选字段返回 `[]`；`sections` 建议至少给一个，方便看清状态
-- 0.4.0 起不保证兼容旧协议/旧字段；改动 `View` 时直接全仓库一起改
+- 0.4.1 起不保证兼容旧协议/旧字段；改动 `View` 时直接全仓库一起改
 
 ## 4. 用 Rust 写一个插件（最小例子）
 
@@ -132,7 +132,7 @@ path = "src/main.rs"
 ```toml
 id = "hello"
 name = "Hello"
-version = "0.4.0"
+version = "0.4.1"
 description = "Minimal example plugin"
 protocol = 2
 exec = "bin/rainbow-plugin-hello"
@@ -202,8 +202,8 @@ fn main() {
 - 插件动作由宿主转发：GUI 走 `Cmd::PluginAction`，CLI 走 `rbt plugin action <id> <name> [--arg json]`；TUI 里通过 `plugin_action()` 发送
 - 破坏性动作要在宿主侧登记确认级别：`crates/rainbow-core/src/confirm.rs` 的 `requirement()` 策略表是唯一来源（`stress.start` → 简单确认，`plugin.uninstall` → 输入确认词）。通用 `plugin.action` 为无需确认
 - 交互示例：
-  - `device-tree`：`items` 列顶层节点，`select` 切换，`actions` 的 `export` 带 `input` 默认导出路径
-  - `boot-log`：`items` 列启动记录，`select` 进入日志页（`lines` 显示日志），`boots` 返回列表，`errors` 切换只显示错误
+  - `device-tree`：`items` 列顶层节点，`select` 切换，`actions` 的 `export` 带 `input` 默认导出路径，`load` 用 `prompt=true`（+空 `input`）让 TUI 先弹输入框再发 `{"path": ...}`
+  - `boot-log`：`items` 列启动记录，`select` 进入日志页（`lines` 显示日志，可含 ANSI 真彩色，宿主 GUI 解析着色、`plain_text()` 自动剥掉），`boots` 返回列表，`errors` 切换只显示错误
 - 容易出错的地方（如「运行中」状态判断）不要依赖单一语言文案：用中英双匹配或稳定状态词
 
 ## 5. 打包、索引与发布
@@ -227,7 +227,7 @@ bash scripts/package-plugin.sh <id> <crate-dir> <bin-name> host <out-dir>
 ```bash
 rbt plugin list
 rbt plugin install hello --yes                      # 从插件索引
-rbt plugin install-file ./hello-0.4.0-linux-x64.rbtp --yes   # 从本地文件
+rbt plugin install-file ./hello-0.4.1-linux-x64.rbtp --yes   # 从本地文件
 rbt plugin run hello
 rbt plugin uninstall hello --confirm hello
 ```

@@ -52,6 +52,10 @@ pub struct ViewAction {
     /// and sends `{"path": "<edited value>"}` as the action arg.
     #[serde(default)]
     pub input: String,
+    /// Ask the user for the input value before sending (even when `input` is
+    /// empty). The TUI opens a text prompt; the GUI already shows the field.
+    #[serde(default)]
+    pub prompt: bool,
 }
 
 /// One line chart with one or more series sharing the same unit / x-axis.
@@ -229,7 +233,7 @@ impl View {
         if !self.lines.is_empty() {
             out.push('\n');
             for l in &self.lines {
-                out.push_str(l);
+                out.push_str(&crate::ansi::strip_ansi(l));
                 out.push('\n');
             }
         }
@@ -400,6 +404,7 @@ mod interaction_tests {
                 label: "Export DTS".into(),
                 key: "e".into(),
                 input: "/tmp/x.dts".into(),
+                prompt: false,
             }],
             ..View::default()
         };

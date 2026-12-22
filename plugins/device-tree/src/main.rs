@@ -2,6 +2,7 @@
 //! the node tree / properties and exports the whole tree as a `.dts` file.
 
 mod fdt;
+mod probe;
 
 use fdt::Tree;
 use rainbow_core::paths;
@@ -13,6 +14,9 @@ use std::path::{Path, PathBuf};
 struct DeviceTreePlugin {
     tree: Option<Result<Tree, String>>,
     source: String,
+    /// True when the tree was reverse-engineered from sysfs/DMI/ACPI (no
+    /// kernel device tree on this host) — shown as an explicit warning.
+    synthetic: bool,
     default_path: PathBuf,
     selected: usize,
     lang_zh: bool,
@@ -38,10 +42,11 @@ impl DeviceTreePlugin {
         let default_path = paths::data_dir()
             .join("exports")
             .join(format!("{host}-device-tree-{stamp}.dts"));
-        let (tree, source) = load_tree();
+        let (tree, source, synthetic) = load_tree();
         Self {
             tree: Some(tree),
             source,
+            synthetic,
             default_path,
             selected: 0,
             lang_zh: false,
@@ -58,9 +63,11 @@ impl DeviceTreePlugin {
     }
 
     fn reload(&mut self) {
-        let (tree, source) = load_tree();
+        let (tree, source, synthetic) = load_tree();
         self.tree = Some(tree);
         self.source = source;
+        self.synthetic = synthetic;
+        self.selected = 0;
     }
 
     fn build_view(&mut self) -> View {
@@ -101,7 +108,7 @@ impl DeviceTreePlugin {
             .unwrap_or("—")
             .trim_matches('"')
             .to_string();
-        let overview_rows = vec![
+        let mut overview_rows = vec![
             Row {
                 label: self.t("Source", "数据来源").into(),
                 value: self.source.clone(),
@@ -142,6 +149,21 @@ impl DeviceTreePlugin {
                 note: String::new(),
             },
         ];
+        if self.synthetic {
+            overview_rows.insert(
+                1,
+                Row {
+                    label: self.t("Note", "说明").into(),
+                    value: self
+                        .t(
+                            "Reverse-engineered from live hardware (DMI/cmdline/memory/CPU/PCI/ACPI) because this host has no kernel device tree — approximate, not a bootable DTS",
+                            "本机没有内核设备树，由当前硬件探测反推（DMI/命令行/内存/CPU/PCI/ACPI），只是近似结构，不能直接用于启动",
+                        )
+                        .into(),
+                    note: String::new(),
+                },
+            );
+        }
         view.sections.push(Section {
             title: self.t("Overview", "概览").to_string(),
             rows: overview_rows,
@@ -229,6 +251,14 @@ impl DeviceTreePlugin {
             label: self.t("Export DTS", "导出 DTS").into(),
             key: "e".into(),
             input: self.default_path.display().to_string(),
+            prompt: false,
+        });
+        view.actions.push(ViewAction {
+            id: "load".into(),
+            label: self.t("Open .dtb file", "打开 .dtb 文件").into(),
+            key: "o".into(),
+            input: String::new(),
+            prompt: true,
         });
         view
     }
@@ -296,26 +326,68 @@ impl DeviceTreePlugin {
                 self.reload();
                 Ok(json!({"reloaded": true}))
             }
-            other => Err(format!("unknown action '{other}' (select|export|reload)")),
+            "load" => {
+                let raw = arg
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if raw.is_empty() {
+                    return Err(self
+                        .t("give a .dtb file path", "请给出 .dtb 文件路径")
+                        .into());
+                }
+                let path = PathBuf::from(raw);
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("{} {}: {e}", self.t("read", "读取"), path.display()))?;
+                let tree = fdt::parse_fdt(&bytes)?;
+                let (n, p) = tree.root.count();
+                self.tree = Some(Ok(tree));
+                self.source = format!(
+                    "{} ({})",
+                    path.display(),
+                    self.t("reverse-engineered from .dtb file", "由 .dtb 文件反推")
+                );
+                self.synthetic = false;
+                self.selected = 0;
+                Ok(json!({
+                    "path": path.display().to_string(),
+                    "message": format!(
+                        "{} {} ({} {} / {} {})",
+                        self.t("Loaded DTB", "已载入 DTB"),
+                        path.display(),
+                        n,
+                        self.t("nodes", "节点"),
+                        p,
+                        self.t("props", "属性")
+                    )
+                }))
+            }
+            other => Err(format!(
+                "unknown action '{other}' (select|export|reload|load)"
+            )),
         }
     }
 }
 
-/// Load the device tree: prefer the raw FDT blob, then the live directory tree.
-fn load_tree() -> (Result<Tree, String>, String) {
+/// Load the device tree: prefer the raw FDT blob, then the live directory tree,
+/// and fall back to a sysfs/DMI/ACPI probe on hosts that expose neither
+/// (x86/ACPI). Returns `(tree, source description, synthetic)`.
+fn load_tree() -> (Result<Tree, String>, String, bool) {
     // Test/dev overrides: point at a fixture FDT blob or live-tree directory.
     if let Ok(p) = std::env::var("RBST_FDT_PATH") {
         let path = PathBuf::from(&p);
         let r = std::fs::read(&path)
             .map_err(|e| format!("read {}: {e}", path.display()))
             .and_then(|b| fdt::parse_fdt(&b));
-        return (r, format!("{} (fixture FDT blob)", path.display()));
+        return (r, format!("{} (fixture FDT blob)", path.display()), false);
     }
     if let Ok(p) = std::env::var("RBST_DT_DIR") {
         let path = PathBuf::from(&p);
         return (
             fdt::parse_live_tree(&path),
             format!("{} (fixture live tree)", path.display()),
+            false,
         );
     }
     let fdt_path = Path::new("/sys/firmware/fdt");
@@ -323,20 +395,19 @@ fn load_tree() -> (Result<Tree, String>, String) {
         return (
             fdt::parse_fdt(&bytes),
             "/sys/firmware/fdt (raw FDT blob)".to_string(),
+            false,
         );
     }
     for dir in ["/proc/device-tree", "/sys/firmware/devicetree/base"] {
         let p = Path::new(dir);
         if p.is_dir() {
-            return (fdt::parse_live_tree(p), format!("{dir} (live tree)"));
+            return (fdt::parse_live_tree(p), format!("{dir} (live tree)"), false);
         }
     }
-    let err = if cfg!(target_os = "linux") {
-        "no device tree on this system (/sys/firmware/fdt and /proc/device-tree are absent; x86/ACPI hosts expose none)".to_string()
-    } else {
-        "device tree is only available on Linux systems with a DT kernel".to_string()
-    };
-    (Err(err), "—".to_string())
+    // No kernel device tree: synthesize an approximate one from live hardware.
+    let tree = probe::probe_system();
+    let source = "sysfs/DMI/ACPI probe (reverse-engineered, no kernel device tree)".to_string();
+    (Ok(tree), source, true)
 }
 
 impl Handler for DeviceTreePlugin {
@@ -348,7 +419,7 @@ impl Handler for DeviceTreePlugin {
                 "name": self.t("Device Tree", "设备树"),
                 "version": env!("CARGO_PKG_VERSION"),
                 "views": ["device-tree"],
-                "actions": ["select", "export", "reload"],
+                "actions": ["select", "export", "reload", "load"],
             })),
             "poll" => {
                 self.lang_zh = params

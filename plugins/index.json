@@ -3,40 +3,40 @@
     {
       "id": "boot-log",
       "name": "Boot History",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "description": "Recent boot / restart times with each boot's journal logs",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.4.0/boot-log-0.4.0-linux-x64.rbtp",
-      "sha256": "901b8c5bac9ef43471ae3279dfe052ca01ae5f2da57195e89c50a15f462c9a50",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.4.1/boot-log-0.4.1-linux-x64.rbtp",
+      "sha256": "2fbb99117c49f2531adb2b8ac0bcc0a9a128532aa0403cc27fba812cf63130c3",
       "protocol": 2,
       "platform": "linux-x64"
     },
     {
       "id": "device-tree",
       "name": "Device Tree",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "description": "Reverse-engineer the live device tree (FDT) and export it as a .dts file",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.4.0/device-tree-0.4.0-linux-x64.rbtp",
-      "sha256": "763a1dc7b73c7b37fa52d9526877a45a5f8d8d17d852dfa2d311ea8a01d644ec",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.4.1/device-tree-0.4.1-linux-x64.rbtp",
+      "sha256": "24c20a2d60d1f0d9aa68f545c69568c00997488db6164b7bbbc374a6564e572a",
       "protocol": 2,
       "platform": "linux-x64"
     },
     {
       "id": "stress-test",
       "name": "Stress Test",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "description": "CPU / GPU / disk / memory stress with live usage, temperature and OS latency curves",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.4.0/stress-test-0.4.0-linux-x64.rbtp",
-      "sha256": "348a94f60dd045e0df2a47ef2f99d36723da2e29102aff4f5b09886e6b9b1377",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.4.1/stress-test-0.4.1-linux-x64.rbtp",
+      "sha256": "8f7c9882dffa1d3128cb816d750656b1a69a39b3965602967854614b5c51a93a",
       "protocol": 2,
       "platform": "linux-x64"
     },
     {
       "id": "system-info",
       "name": "System Info",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "description": "Hardware, resources, GPU, OS and network information with live refresh",
-      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.4.0/system-info-0.4.0-linux-x64.rbtp",
-      "sha256": "6c9eed0ba80528490e01efd9f44340f2777890368d237c9759622109a86def37",
+      "url": "https://github.com/1225297600/rainbow-super-tool/releases/download/v0.4.1/system-info-0.4.1-linux-x64.rbtp",
+      "sha256": "e22ac638c27f3cfee36267f32aac9b78ba159e6161ff04bb7ede4cfdd7ab5a14",
       "protocol": 2,
       "platform": "linux-x64"
     }

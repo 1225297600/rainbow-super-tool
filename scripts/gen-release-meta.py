@@ -43,7 +43,7 @@ def sha256(path: Path) -> str:
 
 
 def main() -> None:
-    ver = sys.argv[1] if len(sys.argv) > 1 else "0.4.0"
+    ver = sys.argv[1] if len(sys.argv) > 1 else "0.4.1"
     out = ROOT / "release" / f"v{ver}"
     assert out.is_dir(), f"missing {out}"
     base = f"{RELEASES_URL}/v{ver}"

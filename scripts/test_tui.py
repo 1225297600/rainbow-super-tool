@@ -80,6 +80,48 @@ def dt_fixture(root: Path) -> Path:
     return dt
 
 
+def minimal_dtb() -> bytes:
+    """Minimal valid FDT blob: / { model = "file,board"; node@0 { status = "okay"; }; }"""
+    import struct
+
+    strings = b"model\x00status\x00"
+    st = bytearray()
+
+    def tok(t: int):
+        st.extend(struct.pack(">I", t))
+
+    def prop(nameoff: int, val: bytes):
+        tok(3)
+        st.extend(struct.pack(">II", len(val), nameoff))
+        st.extend(val)
+        while len(st) % 4:
+            st.append(0)
+
+    def begin(name: bytes):
+        tok(1)
+        st.extend(name + b"\x00")
+        while len(st) % 4:
+            st.append(0)
+
+    begin(b"")
+    prop(0, b"file,board\x00")
+    begin(b"node@0")
+    prop(6, b"okay\x00")
+    tok(2)
+    tok(2)
+    tok(9)
+    off_strings = 40
+    off_struct = (off_strings + len(strings) + 3) & ~3
+    totalsize = off_struct + len(st)
+    blob = bytearray()
+    for v in (0xD00DFEED, totalsize, off_struct, off_strings, 40, 17, 16, 0, len(strings), len(st)):
+        blob.extend(struct.pack(">I", v))
+    blob.extend(strings)
+    blob.extend(b"\x00" * (off_struct - len(blob)))
+    blob.extend(st)
+    return bytes(blob)
+
+
 def test_restart_hint_and_index_install(srv: MockServer):
     data = fresh_dir("index")
     seed(data)
@@ -116,6 +158,8 @@ def test_restart_hint_and_index_install(srv: MockServer):
         ok = tui.wait_frame(r"Install plugin.*system-info|PENDING|\[y/N\]|Install plugin", 5)
         prompt = tui.frame()
         check(ok and "system-info" in prompt, "Enter on system-info asks to install system-info", prompt[-400:])
+        check("[Y] Confirm" in prompt and "[N] Cancel" in prompt,
+              "simple confirm shows visible [Y]/[N] answer row", prompt[-400:])
         tui.send("y")
         installed = wait_until(lambda: (data / "plugins" / "system-info" / "bin").exists(), 10)
         check(installed, "system-info installed from local index via TUI")
@@ -228,6 +272,51 @@ def test_narrow_terminal_layout(srv: MockServer):
             time.sleep(1.5)
             check(bool(re.search(r"Stress Test \(live\)", tui.frame())), f"{cols}x{rows} plugin view stays open (does not disappear)")
             fits("stress view")
+        finally:
+            tui.quit()
+    shutil.rmtree(data, ignore_errors=True)
+
+
+def test_plugin_confirm_prompt_visible(srv: MockServer):
+    """Plugin management confirm prompts must always show the answer row (and
+    the typed-token input row), even on a narrow terminal."""
+    data = fresh_dir("prompt")
+    seed(data)
+    env = {"RBST_LANG": "en", "RBST_INDEX_URL": f"{srv.base}/plugins-index.json"}
+    for rows, cols in [(22, 84), (14, 60)]:
+        tui = TuiSession(data, env, rows=rows, cols=cols)
+        try:
+            tui.wait_frame(r"Main Menu")
+            tui.down(MAIN_PLUGINS)
+            tui.enter()
+            tui.wait_frame(r"Plugins")
+            tui.down()  # skip installed system-info -> install from index
+            tui.enter()
+            ok = tui.wait_frame(r"Install plugin from index(?s:.*)stress-test", 10)
+            check(ok, f"{cols}x{rows} index loads asynchronously (no freeze)", tui.frame()[:300])
+            tui.enter()
+            ok = tui.wait_frame(r"\[Y\] Confirm", 5)
+            frame = tui.frame()
+            lines = frame.splitlines()
+            fits = len(lines) == rows and all(display_width(l) <= cols for l in lines)
+            check(fits, f"{cols}x{rows} simple confirm frame fits terminal", f"lines={len(lines)}")
+            check(ok and "[N] Cancel" in frame, f"{cols}x{rows} simple confirm shows visible Y/N row", frame[-300:])
+            tui.send("n")
+            time.sleep(0.3)
+            tui.send("\x1b")  # back to plugins page
+            tui.wait_frame(r"Plugins")
+            tui.down(3)  # uninstall a plugin…
+            tui.enter()
+            tui.wait_frame(r"Uninstall a plugin")
+            tui.enter()  # uninstall system-info -> typed token prompt
+            ok = tui.wait_frame(r"Type token and Enter", 5)
+            frame = tui.frame()
+            lines = frame.splitlines()
+            fits = len(lines) == rows and all(display_width(l) <= cols for l in lines)
+            check(fits, f"{cols}x{rows} typed confirm frame fits terminal", f"lines={len(lines)}")
+            check(ok and "[system-info]" in frame, f"{cols}x{rows} typed confirm shows token input row", frame[-300:])
+            tui.send("\x1b")
+            time.sleep(0.2)
         finally:
             tui.quit()
     shutil.rmtree(data, ignore_errors=True)
@@ -374,6 +463,36 @@ def test_device_tree_view_and_export(srv: MockServer):
     check(p.returncode == 0 and out.exists(), "CLI action device-tree export writes to explicit path", p.stderr[-300:])
     if out.exists():
         check('compatible = "acme,testboard";' in out.read_text(), "CLI exported DTS has compatible property")
+
+    # Hosts without a kernel DT (x86/ACPI): probe fallback + open a .dtb file.
+    dtb = fixture_root / "file.dtb"
+    dtb.write_bytes(minimal_dtb())
+    tui = TuiSession(data, {"RBST_LANG": "en"})
+    try:
+        tui.wait_frame(r"Main Menu")
+        tui.down(2)
+        tui.enter()
+        ok = tui.wait_frame(r"Device Tree \(DTS\) \(live\)", 8)
+        check(ok, "device-tree opens for probe fallback")
+        frame = tui.frame()
+        check("no device tree on this system" not in frame,
+              "x86/ACPI host no longer shows a refusal, it reverse-probes", frame[:400])
+        check("Open .dtb file" in frame and "Default export path" in frame,
+              "reverse-probed view exposes probe source + actions", frame[:500])
+        tui.send("o")
+        ok = tui.wait_frame(r"Open \.dtb file:.*Enter = OK", 5)
+        check(ok, "load action opens a text prompt in the TUI", tui.frame()[-300:])
+        tui.send(str(dtb))
+        tui.send("\r")
+        ok = tui.wait_frame(r"Loaded DTB", 8)
+        check(ok and "file,board" in tui.frame(), "TUI loads a .dtb file and shows its model", tui.frame()[:500])
+        tui.send("e")
+        ok = tui.wait_frame(r"Exported DTS to", 8)
+        exported = [p.read_text() for p in (data / "exports").glob("*.dts")]
+        check(ok and any('model = "file,board";' in t for t in exported),
+              ".dtb loaded in TUI exports as DTS with its contents")
+    finally:
+        tui.quit()
     shutil.rmtree(fixture_root, ignore_errors=True)
     shutil.rmtree(data, ignore_errors=True)
 
@@ -402,6 +521,9 @@ def test_boot_log_view(srv: MockServer):
         frame = tui.frame()
         check(ok, "Enter on a boot opens its journal log view", frame[:600])
         check("[B] Back to boot list" in frame and "[E] Errors only" in frame, "log view exposes back + errors actions", frame[:600])
+        check("newest line first" in frame, "log view documents newest-first order", frame[:600])
+        ts = re.findall(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}", frame)
+        check(len(ts) >= 2 and ts[0] >= ts[-1], "journal lines are reversed (newest first)", str(ts[:3]))
         tui.send("b")
         ok = tui.wait_frame(r"Refresh boot list", 8)
         check(ok, "'b' returns to the boot list")
@@ -463,6 +585,7 @@ def main() -> int:
             test_update_check_and_download,
             test_stress_zh_start_stop,
             test_narrow_terminal_layout,
+            test_plugin_confirm_prompt_visible,
             test_main_menu_numbering_and_grouping,
             test_language_persistence,
             test_install_from_file_and_security,

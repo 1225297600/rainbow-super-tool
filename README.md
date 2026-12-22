@@ -13,8 +13,8 @@
 |---|---|---|---|
 | 1 | **系统信息** `system-info` | 架构 / CPU 型号与大小核 / 频率缓存 / 主板 BIOS、CPU·内存·磁盘·温度实时用量、GPU 型号驱动显存温度、系统版本、网卡 MAC/IP/收发速率；像 top 一样动态刷新 | [plugins/system-info/README.md](plugins/system-info/README.md) |
 | 2 | **压力测试** `stress-test` | 任选 CPU / GPU / 磁盘 / 内存加压，强度与时长可调，实时曲线显示用量、温度、磁盘吞吐、OS 延迟；启动前二次确认 | [plugins/stress-test/README.md](plugins/stress-test/README.md) |
-| 3 | **设备树** `device-tree` | 反推系统设备树（FDT）：显示型号、兼容串、节点与属性，浏览顶层节点，并把完整设备树导出为 `.dts` 文件 | [plugins/device-tree/README.md](plugins/device-tree/README.md) |
-| 4 | **启动记录** `boot-log` | 列出前几次启动 / 重启时间（起止时间与启动 ID），进入某次启动查看该次 `journalctl` 日志，可只看错误 | [plugins/boot-log/README.md](plugins/boot-log/README.md) |
+| 3 | **设备树** `device-tree` | 反推系统设备树：读实时 FDT/实时树、打开本地 `.dtb` 文件反推，或对 x86/ACPI 主机从 DMI/CMDLine/内存/CPU/PCI/ACPI 探测生成近似 DTS；浏览节点与属性，并导出为 `.dts` 文件 | [plugins/device-tree/README.md](plugins/device-tree/README.md) |
+| 4 | **启动记录** `boot-log` | 列出前几次启动 / 重启时间（起止时间与启动 ID），进入某次启动查看该次 `journalctl` 日志（最新在上、按优先级着色），可只看错误 | [plugins/boot-log/README.md](plugins/boot-log/README.md) |
 
 ## 截图
 
@@ -38,11 +38,11 @@ GitHub Release 页：<https://github.com/1225297600/rainbow-super-tool/releases>
 
 #### Linux
 
-- **图形界面（.deb）**：`sudo apt install ./rainbow-super-tool_0.4.0_amd64.deb`
-- **图形界面（便携）**：解压 `rainbow-super-tool-0.4.0-linux-x64.tar.gz` 运行其中的 `rainbow-super-tool`
-- **命令行（.deb）**：`sudo apt install ./rbt_0.4.0_amd64.deb`（只装 `rbt`，体积很小）
-- **命令行（便携）**：解压 `rbt-0.4.0-linux-x64.tar.gz`，把 `rbt` 放进 `PATH`（同目录 `plugins/` 跟着放）
-- **其他插件**：压力测试 / 设备树 / 启动记录在「插件」页从索引安装，或下载对应的 `<id>-0.4.0-linux-x64.rbtp`，用 `rbt plugin install-file <路径> --yes` 安装
+- **图形界面（.deb）**：`sudo apt install ./rainbow-super-tool_0.4.1_amd64.deb`
+- **图形界面（便携）**：解压 `rainbow-super-tool-0.4.1-linux-x64.tar.gz` 运行其中的 `rainbow-super-tool`
+- **命令行（.deb）**：`sudo apt install ./rbt_0.4.1_amd64.deb`（只装 `rbt`，体积很小）
+- **命令行（便携）**：解压 `rbt-0.4.1-linux-x64.tar.gz`，把 `rbt` 放进 `PATH`（同目录 `plugins/` 跟着放）
+- **其他插件**：压力测试 / 设备树 / 启动记录在「插件」页从索引安装，或下载对应的 `<id>-0.4.1-linux-x64.rbtp`，用 `rbt plugin install-file <路径> --yes` 安装
 
 首次启动会把随包的默认插件（系统信息）解到数据目录并记入操作日志；卸载后不会自动装回，可以在插件页重新安装。
 

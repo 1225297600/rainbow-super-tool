@@ -68,9 +68,9 @@ if [[ -n "$CLI_DEB" ]]; then
   PLIST2="$($RBT plugin list 2>&1 || true)"
   printf '%s\n' "$PLIST2" > "$TMP/plist2.txt"
   check "cli deb plugin list shows all 4 after install-file" "python3 -c 'import sys; t=open(sys.argv[1]).read(); assert all(i in t for i in sys.argv[2:])' '$TMP/plist2.txt' ${ALL_PLUGINS[*]}"
-  check "only system-info is marked default" "python3 - '$TMP/plist2.txt' <<'PY'
+  check "only system-info is marked default" "python3 - '$TMP/plist2.txt' '$VER' <<'PY'
 import sys
-ls=[l for l in open(sys.argv[1]).read().splitlines() if '0.4.0' in l]
+ls=[l for l in open(sys.argv[1]).read().splitlines() if sys.argv[2] in l]
 d=[l for l in ls if '[default]' in l]
 assert len(d)==1 and 'system-info' in d[0], (ls,d)
 PY"
